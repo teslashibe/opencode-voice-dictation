@@ -358,6 +358,47 @@ export const VoiceRpc = {
         additionalProperties: false,
       },
     },
+    nemotronCaptureStart: {
+      input: {
+        type: "object",
+        properties: {
+          language: { type: "string" },
+          model: { type: "string" },
+          chunkMs: { type: "number" },
+          device: { type: "string" },
+        },
+        required: ["language", "model"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
+    nemotronCapturePoll: {
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          committed: { type: "string" },
+          tentative: { type: "string" },
+          error: { type: "string" },
+        },
+        required: ["committed", "tentative", "error"],
+        additionalProperties: false,
+      },
+    },
     whisperCppInstallProgress: {
       input: { type: "object", additionalProperties: false },
       output: {

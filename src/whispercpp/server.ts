@@ -329,6 +329,19 @@ export async function detectFfmpeg(): Promise<FfmpegStatus> {
     }
   }
 
+  if (result.code !== 0 && process.platform === "darwin") {
+    for (const candidate of ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]) {
+      if (existsSync(candidate)) {
+        const probe = await runCapture(candidate, ["-version"])
+        if (probe.code === 0) {
+          command = candidate
+          result = probe
+          break
+        }
+      }
+    }
+  }
+
   if (result.code === 0) {
     const version =
       result.stdout

@@ -755,64 +755,63 @@ async function main() {
     assertEqual(dictate.show().icon, "mic")
   })
 
+  let pollGate = () => Promise.resolve()
   const streamingBoot = (extra = {}) =>
     boot({
       platform: "macos",
       rpc: {
         capabilities: () => ({ platform: "macos", engines: ["nemotron"] }),
-        nemotronStart: async () => ({ id: "stream-1" }),
-        nemotronFeed: async () => ({ committed: "hola", tentative: "mundo", isFinal: false }),
+        nemotronCaptureStart: async () => ({ id: "stream-1" }),
+        nemotronCapturePoll: async () => {
+          await pollGate()
+          return { committed: "hola", tentative: "mundo", error: "" }
+        },
         nemotronStop: async () => ({ text: "hola mundo" }),
         ...(extra.rpc || {}),
       },
-      processRun: async () => ({
-        ok: false,
-        code: 1,
-        stdout: "",
-        stderr: "AVFoundation audio devices:\n[0] MacBook Pro Microphone  [uid:BuiltInMicrophoneDevice]\n",
-      }),
       ...extra,
     })
 
   await test("Nemotron streaming on macOS writes live text and ghost text", async () => {
-    let spawned
-    const host = await streamingBoot({ onSpawn: (handle) => (spawned = handle) })
+    let releasePoll
+    pollGate = () => new Promise((resolve) => (releasePoll = resolve))
+    const host = await streamingBoot()
     const dictate = host.calls.pills.find((entry) => entry.spec.id === "dictate").spec
     dictate.run()
     await flush(15)
-    assert(spawned, "ffmpeg spawned")
-    const spawnCall = host.calls.process.find((entry) => entry.kind === "spawn" && entry.program === "ffmpeg")
-    assert(spawnCall.args.includes("avfoundation"), "avfoundation capture")
-    assert(spawnCall.args.includes("f32le"), "float32 PCM output")
-    assertEqual(spawnCall.encoding, "bytes", "binary output encoding")
+    const startCall = host.calls.rpc.find((entry) => entry.kind === "rpc" && entry.method === "nemotronCaptureStart")
+    assert(startCall, "nemotronCaptureStart called")
+    assertEqual(startCall.input.device, "Micrófono USB", "device name passed to server")
     assertEqual(dictate.show().label, "Escuchando…")
     const rows = dictate.show().rows || []
     assert(rows.some((row) => row.id === "send"), "send row while streaming")
 
-    spawned.OutputBytes.Fire("stdout", new Uint8Array(240 * 16 * 4))
+    releasePoll()
+    pollGate = () => new Promise(() => {})
     await flush(15)
-    const feed = host.calls.rpc.find((entry) => entry.kind === "rpc" && entry.method === "nemotronFeed")
-    assert(feed, "nemotronFeed called")
-    assertEqual(feed.input.id, "stream-1")
+    const poll = host.calls.rpc.find((entry) => entry.kind === "rpc" && entry.method === "nemotronCapturePoll")
+    assert(poll, "nemotronCapturePoll called")
+    assertEqual(poll.input.id, "stream-1")
     assertEqual(host.services.Composer.Text(), "hola", "committed text in composer")
     assertEqual(host.calls.composer.ghost, "mundo", "tentative ghost text")
 
     dictate.run()
     await flush(15)
     assert(host.calls.rpc.some((entry) => entry.method === "nemotronStop"), "nemotronStop called")
-    assert(spawned.killed, "ffmpeg killed on stop")
     assertEqual(host.services.Composer.Text(), "hola mundo", "final text in composer")
     assertEqual(host.calls.composer.ghost, "", "ghost cleared")
     assertEqual(dictate.show().label, "Dictar")
   })
 
   await test("Send stops streaming, finalizes and submits one prompt", async () => {
-    let spawned
-    const host = await streamingBoot({ onSpawn: (handle) => (spawned = handle) })
+    let releasePoll
+    pollGate = () => new Promise((resolve) => (releasePoll = resolve))
+    const host = await streamingBoot()
     const dictate = host.calls.pills.find((entry) => entry.spec.id === "dictate").spec
     dictate.run()
     await flush(15)
-    spawned.OutputBytes.Fire("stdout", new Uint8Array(240 * 16 * 4))
+    releasePoll()
+    pollGate = () => new Promise(() => {})
     await flush(15)
 
     const send = host.calls.commands.find((entry) => entry.spec.id === "send-dictation").spec
@@ -830,18 +829,19 @@ async function main() {
   })
 
   await test("submitting while streaming keeps the finalized tail in the composer", async () => {
-    let spawned
-    const host = await streamingBoot({ onSpawn: (handle) => (spawned = handle) })
+    let releasePoll
+    pollGate = () => new Promise((resolve) => (releasePoll = resolve))
+    const host = await streamingBoot()
     const dictate = host.calls.pills.find((entry) => entry.spec.id === "dictate").spec
     dictate.run()
     await flush(15)
-    spawned.OutputBytes.Fire("stdout", new Uint8Array(240 * 16 * 4))
+    releasePoll()
+    pollGate = () => new Promise(() => {})
     await flush(15)
     assertEqual(host.services.Composer.Text(), "hola")
 
     host.services.Composer.Submitted.Fire({ sessionId: "ses_1", mode: "default" })
     await flush(20)
-    assert(spawned.killed, "recording stopped by submit")
     assertEqual(host.services.Composer.Text(), "mundo", "tail placed back in composer")
     assert(host.calls.toasts.some((toast) => String(toast.description || "").includes("Enter")), "tail toast")
   })

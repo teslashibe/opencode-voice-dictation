@@ -37,6 +37,7 @@ export default Plugin.define({
     const whisper = new WhisperEngine()
     const whisperCpp = new WhisperCppEngine()
     const nemotron = new NemotronEngine()
+    void nemotron.warmup()
     const uiLocaleKey = "ui-locale"
 
     const readUiLocale = async () => {
@@ -72,6 +73,13 @@ export default Plugin.define({
         nemotron.cancel((input as { id: string }).id)
         return { ok: true }
       },
+      nemotronCaptureStart: async (input) => ({
+        id: await nemotron.startCapture(
+          input as { language: string; model: string; chunkMs?: number; device?: string },
+        ),
+      }),
+      nemotronCapturePoll: async (input) =>
+        nemotron.pollCapture((input as { id: string }).id),
       capabilities: async () => ({
         platform: process.platform === "darwin" ? "macos" : process.platform,
         engines:

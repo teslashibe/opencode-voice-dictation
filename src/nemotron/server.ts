@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -43,6 +43,11 @@ interface ActiveStream {
   id: string
   session: Session
   stream: Stream
+  child?: ChildProcess
+  feedChain?: Promise<void>
+  pending?: Buffer
+  error?: string
+  stopping?: boolean
 }
 
 function dataRoot(): string {
@@ -210,7 +215,59 @@ function pcmFromBase64(audio: string): Float32Array {
   return pcmFromBuffer(Buffer.from(audio, "base64"))
 }
 
+/**
+ * Fast path for standard 16 kHz mono PCM16/Float32 WAV buffers produced by
+ * `Audio.StartCaptureAsync`: decodes in memory (<1 ms) without writing a temp
+ * file or spawning ffmpeg. Returns undefined when resampling is needed.
+ */
+function parseWav16kMono(raw: Buffer): Float32Array | undefined {
+  if (raw.length < 44) return undefined
+  if (raw.toString("ascii", 0, 4) !== "RIFF" || raw.toString("ascii", 8, 12) !== "WAVE") return undefined
+
+  let format = 0
+  let channels = 0
+  let sampleRate = 0
+  let bitsPerSample = 0
+  let offset = 12
+
+  while (offset + 8 <= raw.length) {
+    const id = raw.toString("ascii", offset, offset + 4)
+    const size = raw.readUInt32LE(offset + 4)
+    const body = offset + 8
+    if (body + size > raw.length) break
+
+    if (id === "fmt " && size >= 16) {
+      format = raw.readUInt16LE(body)
+      channels = raw.readUInt16LE(body + 2)
+      sampleRate = raw.readUInt32LE(body + 4)
+      bitsPerSample = raw.readUInt16LE(body + 14)
+    } else if (id === "data") {
+      if (channels !== 1 || sampleRate !== 16000) return undefined
+      if (format === 1 && bitsPerSample === 16) {
+        const count = Math.floor(size / 2)
+        const out = new Float32Array(count)
+        for (let i = 0; i < count; i++) {
+          out[i] = raw.readInt16LE(body + i * 2) / 32768
+        }
+        return out
+      }
+      if (format === 3 && bitsPerSample === 32) {
+        return pcmFromBuffer(raw.subarray(body, body + size))
+      }
+      return undefined
+    }
+    offset = body + size + (size % 2)
+  }
+  return undefined
+}
+
 async function toPcm(audio: string, mime: string): Promise<Float32Array> {
+  const raw = Buffer.from(audio, "base64")
+  if (mime.includes("wav")) {
+    const direct = parseWav16kMono(raw)
+    if (direct) return direct
+  }
+
   const ffmpeg = await detectFfmpeg()
   if (!ffmpeg.available) {
     const install = process.platform === "win32" ? "winget install --id Gyan.FFmpeg -e" : "sudo apt install -y ffmpeg"
@@ -255,7 +312,19 @@ async function toPcm(audio: string, mime: string): Promise<Float32Array> {
 export class NemotronEngine {
   private loaded: { key: ModelKey; model: TranscribeModel } | undefined
   private active: ActiveStream | undefined
+  private deviceCache: Map<string, string> = new Map()
   private error = ""
+
+  /** Preloads an installed model in the background so the first dictation is instant. */
+  async warmup(model = "q5_k_m"): Promise<void> {
+    const key = modelKey(model)
+    if (!existsSync(modelPath(key))) return
+    try {
+      await this.model(key)
+    } catch {
+      // Warmup is best-effort; status/transcribe surfaces any real error.
+    }
+  }
 
   private async runtime() {
     return await import("transcribe-cpp")
@@ -377,9 +446,153 @@ export class NemotronEngine {
     return { committed: text.committed, tentative: text.tentative, isFinal: update.isFinal }
   }
 
+  /**
+   * Starts a server-side ffmpeg microphone capture that feeds PCM chunks
+   * directly into the Nemotron stream in memory. Avoids binary process pipes
+   * and base64 chunk uploads from the GUI.
+   */
+  async startCapture(input: {
+    language: string
+    model: string
+    chunkMs?: number
+    device?: string
+  }): Promise<string> {
+    const ffmpeg = await detectFfmpeg()
+    if (!ffmpeg.available) {
+      const install =
+        process.platform === "win32"
+          ? "winget install --id Gyan.FFmpeg -e"
+          : process.platform === "darwin"
+            ? "brew install ffmpeg"
+            : "sudo apt install -y ffmpeg"
+      throw new Error(`FFMPEG_MISSING: ffmpeg is required to capture audio. Install it with: ${install}`)
+    }
+
+    const id = await this.start({ language: input.language, model: input.model })
+    const active = this.active!
+    const chunkMs = Number(input.chunkMs) || 240
+    const chunkBytes = Math.max(1600, Math.round(chunkMs * 16)) * 4 // 16 kHz mono f32le, 4-byte aligned
+
+    const deviceIndex = await this.resolveCaptureDevice(ffmpeg.path, input.device)
+    const args =
+      process.platform === "darwin"
+        ? ["-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", `:${deviceIndex}`, "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1"]
+        : ["-hide_banner", "-loglevel", "error", "-f", "pulse", "-i", input.device || "default", "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1"]
+
+    const child = spawn(ffmpeg.path, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+    active.child = child
+    active.pending = Buffer.alloc(0)
+    active.feedChain = Promise.resolve()
+    active.error = ""
+    let stderr = ""
+
+    const enqueue = (slice: Buffer) => {
+      active.feedChain = (active.feedChain || Promise.resolve())
+        .then(async () => {
+          if (this.active !== active) return
+          await active.stream.feed(pcmFromBuffer(slice))
+        })
+        .catch((cause) => {
+          if (this.active === active) active.error = errorText(cause)
+        })
+    }
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (this.active !== active) return
+      active.pending = Buffer.concat([active.pending || Buffer.alloc(0), Buffer.from(chunk)])
+      while (active.pending.length >= chunkBytes) {
+        const slice = active.pending.subarray(0, chunkBytes)
+        active.pending = active.pending.subarray(chunkBytes)
+        enqueue(slice)
+      }
+    })
+    child.stderr?.setEncoding("utf8")
+    child.stderr?.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-500)
+    })
+    child.once("error", (cause) => {
+      if (this.active === active && !active.stopping) active.error = errorText(cause)
+    })
+    child.once("close", (code) => {
+      if (this.active === active && !active.stopping && code !== 0) {
+        active.error = stderr.trim() || `ffmpeg exited with code ${code ?? "unknown"}`
+      }
+    })
+
+    return id
+  }
+
+  private async resolveCaptureDevice(ffmpegPath: string, wanted?: string): Promise<string> {
+    if (process.platform !== "darwin") return wanted || "default"
+    if (wanted && /^\d+$/.test(wanted)) return wanted
+    const cacheKey = wanted || "__default__"
+    const cached = this.deviceCache.get(cacheKey)
+    if (cached !== undefined) return cached
+    return await new Promise<string>((resolve) => {
+      const child = spawn(ffmpegPath, ["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""], {
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+      let out = ""
+      child.stdout?.setEncoding("utf8")
+      child.stderr?.setEncoding("utf8")
+      child.stdout?.on("data", (c: string) => (out += c))
+      child.stderr?.on("data", (c: string) => (out += c))
+      child.once("error", () => resolve("0"))
+      child.once("close", () => {
+        const section = out.split("AVFoundation audio devices:")[1] || ""
+        const pattern = /\[(\d+)\]\s+([^\[]+?)\s+\[uid:/g
+        const devices: Array<{ index: string; name: string }> = []
+        let match: RegExpExecArray | null
+        while ((match = pattern.exec(section)) !== null) {
+          devices.push({ index: match[1]!, name: match[2]!.trim() })
+        }
+        if (wanted) {
+          const hit = devices.find((d) => d.name === wanted || d.name.toLowerCase().includes(wanted.toLowerCase()))
+          if (hit) {
+            this.deviceCache.set(cacheKey, hit.index)
+            return resolve(hit.index)
+          }
+        }
+        const picked = devices[0]?.index ?? "0"
+        this.deviceCache.set(cacheKey, picked)
+        resolve(picked)
+      })
+    })
+  }
+
+  pollCapture(id: string): { committed: string; tentative: string; error: string } {
+    const active = this.active
+    if (!active || active.id !== id) {
+      return { committed: "", tentative: "", error: "The Nemotron stream is no longer active." }
+    }
+    const text = active.stream.text
+    return {
+      committed: text.committed,
+      tentative: text.tentative,
+      error: active.error || "",
+    }
+  }
+
   async stop(id: string): Promise<{ text: string }> {
     const active = this.active
     if (!active || active.id !== id) throw new Error("The Nemotron stream is no longer active.")
+
+    active.stopping = true
+    if (active.child) {
+      try {
+        active.child.kill()
+      } catch {}
+    }
+    if (active.pending && active.pending.length >= 4) {
+      const rem = active.pending.subarray(0, active.pending.length - (active.pending.length % 4))
+      active.pending = Buffer.alloc(0)
+      active.feedChain = (active.feedChain || Promise.resolve())
+        .then(async () => {
+          await active.stream.feed(pcmFromBuffer(rem))
+        })
+        .catch(() => {})
+    }
+    if (active.feedChain) await active.feedChain.catch(() => {})
 
     try {
       await active.stream.finalize()
@@ -394,6 +607,12 @@ export class NemotronEngine {
   cancel(id: string): void {
     const active = this.active
     if (!active || active.id !== id) return
+    active.stopping = true
+    if (active.child) {
+      try {
+        active.child.kill()
+      } catch {}
+    }
     this.active = undefined
     active.stream.reset()
     active.session.dispose()
