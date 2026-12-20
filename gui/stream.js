@@ -1,9 +1,7 @@
 // Live streaming dictation backed by server-side microphone capture.
 //
-// The server spawns ffmpeg (`avfoundation` on macOS, `pulse` on Linux) and
-// feeds Float32 PCM chunks directly into the Nemotron stream in memory. The
-// window half starts the capture, polls `nemotronCapturePoll` for committed
-// and tentative text, and calls `nemotronStop` to finalize.
+// Capture runs on the local server. Keep each RPC bound to the location
+// where it started, even if the window switches sessions before it resolves.
 
 function joinText(base, text) {
   if (!text) return base
@@ -11,20 +9,8 @@ function joinText(base, text) {
   return /\s$/.test(base) ? base + text : base + " " + text
 }
 
-/** Parses the audio device list from `ffmpeg -f avfoundation -list_devices true -i ""`. */
-function parseAvfoundationAudioDevices(output) {
-  const section = String(output).split("AVFoundation audio devices:")[1] || ""
-  const devices = []
-  const pattern = /\[(\d+)\]\s+([^\[]+?)\s+\[uid:/g
-  let match
-  while ((match = pattern.exec(section)) !== null) {
-    devices.push({ index: match[1], name: match[2].trim() })
-  }
-  return devices
-}
-
 function createStream(deps) {
-  const { audio, rpc, composer, stores, t, changed, toast, appLocale } = deps
+  const { audio, rpc, composer, stores, t, changed, toast, appLocale, isCurrent, onFailure } = deps
   const nemotron = stores.nemotron
   const recorder = stores.recorder
 
@@ -36,43 +22,59 @@ function createStream(deps) {
   let tentative = ""
   let lastRendered = ""
   let lastGhost = ""
+  let location = {}
 
   const active = () => state === "starting" || state === "listening"
   const stateNow = () => state
-  const snapshot = () => joinText(baseText, committed)
 
-  const render = (force) => {
+  // Keep changes to the typed prefix. If the user edits the dictated words
+  // themselves, stop updating them and leave the user's edit untouched.
+  const syncDraft = () => {
+    const current = composer.Text()
+    if (current === lastRendered) return true
+    if (committed && !current.endsWith(committed)) return false
+    baseText = committed ? current.slice(0, -committed.length) : current
+    lastRendered = current
+    lastGhost = ""
+    return true
+  }
+
+  const render = () => {
     const nextText = joinText(baseText, committed)
     const nextGhost = tentative || ""
-    if (force || nextText !== lastRendered) {
+    if (nextText !== lastRendered) {
       lastRendered = nextText
       composer.SetText(nextText)
+      lastGhost = ""
     }
-    if (force || nextGhost !== lastGhost) {
+    if (nextGhost !== lastGhost) {
       lastGhost = nextGhost
       if (nextGhost) composer.SetGhostText(nextGhost)
       else composer.ClearGhostText()
     }
-    changed.Fire()
   }
 
   const reset = () => {
+    generation++
     state = "idle"
     streamId = undefined
     changed.Fire()
   }
 
+  const cancel = (restore = true) => {
+    if (state === "idle") return
+    if (streamId) void rpc("nemotronCancel", { id: streamId }, location).catch(() => {})
+    if (isCurrent()) {
+      if (restore && syncDraft() && committed) composer.SetText(baseText)
+      composer.ClearGhostText()
+    }
+    reset()
+  }
+
   const fail = (cause) => {
     const message = cause instanceof Error ? cause.message : String(cause)
-    generation++
-    if (streamId) {
-      const id = streamId
-      void rpc("nemotronCancel", { id }).catch(() => {})
-    }
-    // Keep whatever was already committed so no words are lost.
-    composer.SetText(joinText(baseText, committed))
-    composer.ClearGhostText()
-    reset()
+    cancel(false)
+    onFailure()
     toast.Show({ variant: "error", title: t("pill.title"), description: `${t("error.stream")} ${message}` })
   }
 
@@ -103,16 +105,21 @@ function createStream(deps) {
         await task.wait(0.18)
         if (gen !== generation || state !== "listening" || streamId !== id) break
         try {
-          const update = await rpc("nemotronCapturePoll", { id }, { timeout: 30 })
+          const update = await rpc("nemotronCapturePoll", { id }, { ...location, timeout: 10 })
           if (gen !== generation || state !== "listening") break
+          if (!isCurrent() || !syncDraft()) {
+            cancel(false)
+            onFailure()
+            return
+          }
           if (update && update.error) {
             fail(new Error(update.error))
             return
           }
           if (update) {
-            committed = update.committed || committed
+            committed = update.committed || ""
             tentative = update.tentative || ""
-            render(false)
+            render()
           }
         } catch (cause) {
           if (gen === generation && state === "listening") {
@@ -124,7 +131,7 @@ function createStream(deps) {
     })
   }
 
-  const start = async () => {
+  const start = async (session, directory) => {
     if (state !== "idle") return false
     state = "starting"
     changed.Fire()
@@ -134,6 +141,8 @@ function createStream(deps) {
     tentative = ""
     lastRendered = baseText
     lastGhost = ""
+    const scope = { server: "local", directory }
+    location = scope
 
     try {
       const device = await resolveDeviceName()
@@ -146,11 +155,18 @@ function createStream(deps) {
           model: nemotron.get().model,
           chunkMs: Number(nemotron.get().chunkMs) || 240,
           device,
+          sessionID: session && session.id || undefined,
         },
-        { timeout: 120 },
+        { ...scope, timeout: 20 },
       )
-      streamId = started && typeof started === "object" ? started.id : started
-      if (gen !== generation || !streamId) return false
+      const id = started && typeof started === "object" ? started.id : started
+      if (gen !== generation || !isCurrent()) {
+        if (id) void rpc("nemotronCancel", { id }, scope).catch(() => {})
+        if (gen === generation) reset()
+        return false
+      }
+      if (!id) throw new Error(t("error.mic"))
+      streamId = id
 
       state = "listening"
       changed.Fire()
@@ -162,44 +178,53 @@ function createStream(deps) {
     }
   }
 
-  /** Stops capture, finalizes the stream and writes the full text. */
-  const stop = async () => {
-    if (!active() && state !== "stopping") return snapshot()
+  const stop = async (submitted = false) => {
+    if (state !== "listening" || !streamId || !isCurrent() || (!submitted && !syncDraft())) {
+      cancel(false)
+      return false
+    }
     state = "stopping"
     changed.Fire()
     const gen = ++generation
     const id = streamId
-    let text = committed
-    if (id) {
-      try {
-        const result = await rpc("nemotronStop", { id }, { timeout: 120 })
-        if (result && typeof result.text === "string" && result.text.trim()) text = result.text.trim()
-      } catch {
-        // Keep the committed text when finalize fails.
+    try {
+      const input = submitted ? { id, submitted: { base: baseText, preview: committed } } : { id }
+      const result = await rpc("nemotronStop", input, { ...location, timeout: 40 })
+      if (gen !== generation) return false
+      if (!isCurrent()) return false
+      const text = String(result && result.text || "").trim()
+      composer.ClearGhostText()
+      if (!text) {
+        toast.Show({ variant: "default", title: t("pill.title"), description: t("nemotron.empty") })
+        return false
       }
-    }
-    if (gen === generation) {
+      if (submitted) {
+        if (!result.applied) {
+          // Older servers, or an already admitted prompt. Never post a second
+          // message. Recover only the unsent words into the current draft.
+          const tail = text.startsWith(committed) ? text.slice(committed.length).trim() : text
+          if (tail) {
+            const draft = composer.Text()
+            composer.SetText(joinText(draft === lastRendered ? "" : draft, tail))
+            toast.Show({ variant: "default", title: t("pill.title"), description: t("send.tail") })
+          }
+        }
+        return false
+      }
+      if (!syncDraft()) return false
       committed = text
       tentative = ""
-      render(true)
-      reset()
+      render()
+      return true
+    } catch (cause) {
+      if (gen === generation) fail(cause)
+      return false
+    } finally {
+      if (gen === generation) reset()
     }
-    return joinText(baseText, text)
   }
 
-  const cancel = () => {
-    if (state === "idle") return
-    generation++
-    if (streamId) {
-      const id = streamId
-      void rpc("nemotronCancel", { id }).catch(() => {})
-    }
-    composer.SetText(baseText)
-    composer.ClearGhostText()
-    reset()
-  }
-
-  return { start, stop, cancel, active, state: stateNow, snapshot }
+  return { start, stop, cancel, active, state: stateNow }
 }
 
-module.exports = { createStream, joinText, parseAvfoundationAudioDevices }
+module.exports = { createStream, joinText }

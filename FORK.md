@@ -1,53 +1,39 @@
-# Fork additions (teslashibe)
+# Voice dictation for OpenCode Desktop
 
-Branch `live-streaming-dictation` adds three things on top of upstream 0.25.1:
+This fork builds on upstream 0.25.1. The changes are on `live-streaming-dictation`.
 
-## 1. Live streaming dictation (macOS / Linux, Nemotron)
+## Dictate a message
 
-Words appear in the composer as you speak instead of after you stop.
+Choose **Dictate** or press **Cmd+Shift+M** on macOS. Wait for **Listening** before speaking. Words appear in the composer as you talk. The recognizer can revise the preview as it hears more.
 
-- The host `Audio.StartCaptureAsync` only returns bytes on stop, so live capture
-  goes through ffmpeg spawned with the host `Process` service
-  (`avfoundation` on macOS, `pulse` on Linux), 16 kHz mono Float32 LE
-- Chunks are fed to the server's existing `nemotronStart` / `nemotronFeed` /
-  `nemotronStop` streaming RPCs; committed text is written to the composer and
-  tentative words show as ghost text (`Composer.SetGhostText`)
-- Toggle: Settings → Voice dictation → **Live transcription**
-  (`nemotron.streaming`, default on). Off = the original batch flow
-- Microphone device follows the existing microphone picker; on macOS the
-  avfoundation device index is resolved by name from `ffmpeg -list_devices`
+- **Send** beside the microphone or **Enter** in the composer stops recording and waits for the final transcript. In an existing session, the plugin submits the text once. It respects queue mode. In a new draft, the text stays in the composer.
+- **Keep text** stops recording and leaves the transcript ready to edit.
+- **Cancel** removes the plugin's preview. If you edit the dictated words yourself, the plugin stops updating them to preserve your changes.
 
-## 2. Send stops recording and sends the transcription
+Use Desktop's native Send arrow for messages with attachments. The plugin's own Send button submits text only. On a local server, the `prompt` hook pairs Desktop's `Composer.Submitted` notification with the exact session and draft. When they match within 750 ms, the hook replaces the preview with the final transcript before OpenCode saves the message. If the match fails, the plugin puts the remaining words or revised transcript back in the composer for review.
 
-Like Claude's voice mode: press **Enter** or the pill's **Send** row while
-recording and the capture stops, the stream finalizes, and the full text goes
-out as one prompt (`POST /api/session/{id}/prompt`).
+## Live transcription on macOS and Linux
 
-- The Enter keybind is a command enabled only while recording, so normal
-  composer behavior is untouched when idle
-- `Composer.Submitted` is a safety net: if a prompt goes out while recording,
-  the capture stops and any finalized tail is placed back in the composer
-  with a toast, so no words are lost
-- Pill rows while streaming: **Send** / **Keep text** / **Cancel**
+Select Nemotron in **Settings → Voice dictation** and turn on **Live transcription**. Turning it off records a WAV with Desktop and transcribes it on stop.
 
-## 3. Read-aloud fallback
+The local OpenCode server runs ffmpeg at 16 kHz mono using AVFoundation on macOS or PulseAudio on Linux. The window polls for text every 180 ms. Switching sessions cancels capture. If the window stops polling, the server closes the microphone after 15 seconds.
 
-`Audio.PlayBytesAsync` can fail silently on some hosts (observed on macOS
-2.6.3: pill shows Speaking, no sound, no error). The speaker now falls back to
-the OS voice (`Audio.SpeakAsync`) when byte playback fails, and shows an error
-toast when both paths fail instead of stopping silently.
+On Apple Silicon, live mode automatically uses Whisper large-v3-turbo when `/opt/homebrew/bin/whisper-server` and `~/.local/share/whisper-cpp/ggml-large-v3-turbo-q5_0.bin` are available. The server listens on `127.0.0.1:18993`. It checks for new speech about every 700 ms and transcribes the recording so far, so longer recordings can take more time. The final pass includes audio still in the ffmpeg pipe when you press Send.
+
+If Whisper is unavailable at startup, the plugin streams audio to the installed Nemotron model in 240 ms chunks. The window reads a copy of the last completed update and shows tentative words as ghost text.
+
+## Read aloud
+
+**Read** plays the latest assistant reply. Edge sends the text to Microsoft. Select the system voice to keep playback local. If Edge audio playback fails, the plugin tries the system voice and reports an error if both fail.
 
 ## Development
 
 ```sh
-npm install
-npm run typecheck   # server + GUI types
-npm test            # 92 tests incl. 6 new GUI tests for the above
+npm ci
+npm run typecheck
+npm test
 ```
 
-Run locally: point `plugins` in `~/.config/opencode/opencode.json` at this
-folder, then reload the plugin in the desktop app (approval is tied to the
-file hash, so changed files ask again).
+To run the fork, add its directory to `plugins` in `~/.config/opencode/opencode.json`. In Desktop, open **Settings → Extensions → Plugins → Voice dictation** and choose **Reload**. Desktop asks for approval when the GUI files change.
 
-Note: `@opencode/plugin` is pinned to 2.6.1 in the lockfile; 2.6.6's stricter
-base tsconfig flags pre-existing implicit-any in upstream GUI files.
+The lockfile uses `@opencode/plugin` 2.6.1. Version 2.6.6 enables stricter checks that flag implicit `any` types in the upstream GUI.

@@ -158,6 +158,11 @@ module.exports = plugin.defineWindow((ctx) => {
     changed,
     toast: Toast,
     appLocale,
+    isCurrent: () => targetSessionKey === currentSessionKey(),
+    onFailure: () => {
+      whisperState = "idle"
+      touch()
+    },
   })
 
   const settings = createSettings({
@@ -199,10 +204,12 @@ module.exports = plugin.defineWindow((ctx) => {
   let whisperState = "idle"
   let recordingHandle
   let targetSessionKey
+  let localGeneration = 0
+  let sending = false
 
   const currentSessionKey = () => {
     const session = Sessions.Routed()
-    if (!session) return undefined
+    if (!session) return `draft|${Composer.Directory()}`
     return `${session.serverId || "local"}|${session.id}`
   }
 
@@ -351,16 +358,20 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const startLocal = async () => {
-    if (whisperState !== "idle") return
+    if (whisperState !== "idle" || sending) return
     speaker.cancel()
+    const gen = ++localGeneration
     targetSessionKey = currentSessionKey()
+    whisperState = "starting"
+    Composer.Focus()
+    touch()
 
     if (streamingEnabled()) {
-      const ok = await stream.start()
-      if (ok) {
-        whisperState = "recording"
-        touch()
-      }
+      const session = Sessions.Routed()
+      const ok = await stream.start(session, session ? session.directory : Composer.Directory())
+      if (gen !== localGeneration) return
+      whisperState = ok ? "recording" : "idle"
+      touch()
       return
     }
 
@@ -372,11 +383,17 @@ module.exports = plugin.defineWindow((ctx) => {
         format: "wav",
         maxSeconds: 300,
       })
+      if (gen !== localGeneration || targetSessionKey !== currentSessionKey()) {
+        if (handle) handle.Cancel()
+        if (gen === localGeneration) cancelLocal()
+        return
+      }
       if (!handle) throw new Error(t("error.mic"))
       recordingHandle = handle
       whisperState = "recording"
       touch()
     } catch (cause) {
+      if (gen !== localGeneration) return
       whisperState = "idle"
       touch()
       showToast("error", t("pill.title"), errorMessage(cause, localError()))
@@ -384,12 +401,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const cancelLocal = () => {
-    if (stream.active()) {
-      stream.cancel()
-      whisperState = "idle"
-      touch()
-      return
-    }
+    localGeneration++
+    stream.cancel()
     const handle = recordingHandle
     recordingHandle = undefined
     if (handle) {
@@ -401,29 +414,38 @@ module.exports = plugin.defineWindow((ctx) => {
     touch()
   }
 
-  const stopLocal = async () => {
-    if (stream.active()) {
-      await stream.stop()
-      whisperState = "idle"
-      touch()
-      return
+  Sessions.RoutedChanged.Connect(() => {
+    if (whisperState !== "idle" && targetSessionKey !== currentSessionKey()) {
+      cancelLocal()
+      showToast("default", t("pill.title"), t("toast.discarded"))
     }
-    if (whisperState !== "recording") {
-      if (whisperState !== "transcribing") {
+  })
+
+  const stopLocal = async (submitted = false) => {
+    const gen = localGeneration
+    if (whisperState === "starting" || targetSessionKey !== currentSessionKey()) {
+      cancelLocal()
+      return false
+    }
+    if (whisperState !== "recording") return false
+    whisperState = "transcribing"
+    touch()
+    if (stream.active()) {
+      const ok = await stream.stop(submitted)
+      if (gen === localGeneration) {
         whisperState = "idle"
         touch()
       }
-      return
+      return ok && gen === localGeneration
     }
 
     const handle = recordingHandle
     recordingHandle = undefined
     const mode = localMode()
-    whisperState = "transcribing"
-    touch()
 
     try {
       const bytes = await handle.StopAsync()
+      if (gen !== localGeneration || targetSessionKey !== currentSessionKey()) return false
       const audio = encode(bytes)
       const session = Sessions.Routed()
       const directory = session ? session.directory : ""
@@ -474,6 +496,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 { timeout: 300 },
               )
 
+      if (gen !== localGeneration) return false
       const text = String((result && result.text) || "").trim()
       if (!text) {
         showToast(
@@ -500,7 +523,9 @@ module.exports = plugin.defineWindow((ctx) => {
       const separator = existing.length > 0 && !/\s$/.test(existing) ? " " : ""
       Composer.InsertText(separator + text)
       Composer.Focus()
+      return true
     } catch (cause) {
+      if (gen !== localGeneration) return false
       const message = errorMessage(cause, localError())
       showToast(
         "error",
@@ -508,14 +533,17 @@ module.exports = plugin.defineWindow((ctx) => {
         message.includes("FFMPEG_MISSING") ? t("error.ffmpeg") : message,
       )
     } finally {
-      whisperState = "idle"
-      touch()
+      if (gen === localGeneration) {
+        whisperState = "idle"
+        touch()
+      }
     }
   }
 
   const toggle = () => {
     if (localMode()) {
       if (whisperState === "recording") void stopLocal()
+      else if (whisperState === "starting") cancelLocal()
       else if (whisperState === "idle") void startLocal()
       return
     }
@@ -530,8 +558,11 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const submitComposer = async () => {
-    const text = Composer.Text().trim()
+    const draft = Composer.Text()
+    const text = draft.trim()
     if (!text) return
+    const target = currentSessionKey()
+    if (target !== targetSessionKey) return
     const session = Sessions.Routed()
     if (!session) {
       showToast("default", t("pill.title"), t("send.noSession"))
@@ -540,9 +571,12 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     try {
       const path = `/api/session/${Server.EncodeUri(session.id)}/prompt`
-      const res = await Server.RequestAsync("POST", path, { text })
+      const delivery = Composer.Delivery && Composer.Delivery()
+      const body = delivery === "queue" ? { text, delivery } : { text }
+      const res = await Server.RequestAsync("POST", path, body)
+      if (target !== currentSessionKey()) return
       if (res && res.ok) {
-        Composer.SetText("")
+        if (Composer.Text() === draft) Composer.SetText("")
         showToast("success", t("pill.title"), t("send.sent"))
       } else {
         showToast("error", t("pill.title"), t("send.error"))
@@ -552,48 +586,36 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  /** Claude-style send: stop recording, finalize the transcription, send it. */
+  // Repeated clicks and key repeats share one stop and one submission.
   const sendDictation = () => {
+    if (sending || whisperState !== "recording") return
+    sending = true
+    const gen = localGeneration
     void (async () => {
-      if (stream.active()) {
-        await stream.stop()
-        whisperState = "idle"
+      try {
+        if (await stopLocal() && gen === localGeneration) await submitComposer()
+      } finally {
+        sending = false
         touch()
-      } else if (whisperState === "recording") {
-        await stopLocal()
       }
-      await submitComposer()
     })()
   }
 
-  // Safety net: a prompt submitted while recording stops the capture. With
-  // live streaming the committed words already went out with the prompt, so
-  // any finalized tail is placed back in the composer instead of being lost.
-  // Composer.Submitted arrives with contract 1.22; older typings lack it.
+  // The native Send arrow owns the POST. Pair its notification with the
+  // matching prompt hook so the server can finalize before admission.
   const submittedSignal = /** @type {any} */ (Composer).Submitted
   if (submittedSignal) {
-    submittedSignal.Connect(() => {
-      if (!stream.active() && whisperState !== "recording") return
-      void (async () => {
-        if (stream.active()) {
-          const before = stream.snapshot()
-          const full = await stream.stop()
-          whisperState = "idle"
-          touch()
-          const tail = full.startsWith(before) ? full.slice(before.length).trim() : ""
-          if (tail) {
-            Composer.SetText(tail)
-            showToast("default", t("pill.title"), t("send.tail"))
-          }
-        } else {
-          await stopLocal()
-        }
-      })()
+    submittedSignal.Connect((event) => {
+      const session = Sessions.Routed()
+      if (event && event.sessionId && (!session || event.sessionId !== session.id)) return
+      if (whisperState === "starting") cancelLocal()
+      else if (whisperState === "recording") void stopLocal(true)
+      else if (sending && whisperState === "transcribing") cancelLocal()
     })
   }
 
   const read = () => {
-    if (whisperState === "recording") cancelLocal()
+    if (whisperState !== "idle") cancelLocal()
 
     if (speaker.speaking()) {
       speaker.cancel()
@@ -694,6 +716,7 @@ module.exports = plugin.defineWindow((ctx) => {
         mode === "whispercpp" ? "pill.whispercpp" : mode === "nemotron" ? "pill.nemotron" : "pill.whisper",
       )
 
+      if (whisperState === "starting") return { label: t("pill.starting"), icon: "mic", title: t("pill.cancel") }
       if (whisperState === "recording") {
         const streaming = stream.active()
         return {
@@ -815,15 +838,24 @@ module.exports = plugin.defineWindow((ctx) => {
   })
 
   ctx.AddComposerPill({
-    id: "read",
+    id: "send",
     order: 1,
+    show: () => whisperState === "recording"
+      ? { label: t("pill.send"), icon: "send", tone: "success" }
+      : null,
+    run: sendDictation,
+  })
+
+  ctx.AddComposerPill({
+    id: "read",
+    order: 2,
     show: () => readView(),
     run: () => read(),
   })
 
   ctx.AddComposerPill({
     id: "terms",
-    order: 2,
+    order: 3,
     show: termsView,
     renderMenu: termsMenu,
   })
@@ -886,7 +918,10 @@ module.exports = plugin.defineWindow((ctx) => {
     section: "prompt",
     bind: "enter",
     editable: true,
-    enabled: () => stream.active() || whisperState === "recording",
+    enabled: () => (whisperState !== "idle" || sending) &&
+      (!Composer.Focused || Composer.Focused()) &&
+      (!Composer.Composing || !Composer.Composing()) &&
+      (!Composer.Picker || !Composer.Picker()),
     run: () => sendDictation(),
   })
 

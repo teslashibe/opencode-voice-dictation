@@ -177,6 +177,7 @@ function makeHost(options = {}) {
     EncodeUri: (text) => encodeURIComponent(text),
     async RequestAsync(method, path, body) {
       calls.rpc.push({ kind: "http", method, path, body })
+      if (options.request) return options.request(method, path, body)
       return {
         ok: true,
         json: {
@@ -184,8 +185,8 @@ function makeHost(options = {}) {
         },
       }
     },
-    async RpcAsync(rpcId, method, input) {
-      calls.rpc.push({ kind: "rpc", rpcId, method, input })
+    async RpcAsync(rpcId, method, input, scope) {
+      calls.rpc.push({ kind: "rpc", rpcId, method, input, scope })
       if (options.rpc && options.rpc[method]) {
         const custom = await options.rpc[method](input)
         return custom && custom.ok === false ? custom : { ok: true, json: { output: custom } }
@@ -271,6 +272,10 @@ function makeHost(options = {}) {
       calls.composer.ghost = ""
     },
     Submitted: makeSignal(),
+    Delivery: () => options.delivery || "send",
+    Focused: () => true,
+    Composing: () => false,
+    Picker: () => null,
     Focus() {
       calls.composer.focus = (calls.composer.focus || 0) + 1
     },
@@ -524,9 +529,10 @@ async function main() {
 
   await test("window half registers pills, commands and the settings page", async () => {
     const host = await boot()
-    assertEqual(host.calls.pills.length, 3, "pills")
-    assertEqual(host.calls.pills.map((entry) => entry.spec.id).join(","), "dictate,read,terms", "pill registration order")
-    assertEqual(host.calls.pills.map((entry) => entry.spec.order).join(","), "0,1,2", "pill order")
+    assertEqual(host.calls.pills.length, 4, "pills")
+    assertEqual(host.calls.pills.map((entry) => entry.spec.id).join(","), "dictate,send,read,terms", "pill registration order")
+    assertEqual(host.calls.pills.map((entry) => entry.spec.order).join(","), "0,1,2,3", "pill order")
+    assertEqual(host.calls.pills.find(entry => entry.spec.id === "send").spec.show(), null)
     assertEqual(host.calls.commands.length, 7, "commands")
     assert(host.calls.settingsPage && host.calls.settingsPage.spec.id === "voice-dictation", "settings page")
     const commandIds = host.calls.commands.map((entry) => entry.spec.id)
@@ -759,6 +765,7 @@ async function main() {
   const streamingBoot = (extra = {}) =>
     boot({
       platform: "macos",
+      ...extra,
       rpc: {
         capabilities: () => ({ platform: "macos", engines: ["nemotron"] }),
         nemotronCaptureStart: async () => ({ id: "stream-1" }),
@@ -769,7 +776,6 @@ async function main() {
         nemotronStop: async () => ({ text: "hola mundo" }),
         ...(extra.rpc || {}),
       },
-      ...extra,
     })
 
   await test("Nemotron streaming on macOS writes live text and ghost text", async () => {
@@ -844,6 +850,142 @@ async function main() {
     await flush(20)
     assertEqual(host.services.Composer.Text(), "mundo", "tail placed back in composer")
     assert(host.calls.toasts.some((toast) => String(toast.description || "").includes("Enter")), "tail toast")
+  })
+
+  const pill = (host, id) => host.calls.pills.find(entry => entry.spec.id === id).spec
+  const command = (host, id) => host.calls.commands.find(entry => entry.spec.id === id).spec
+  const callsOf = (host, method) => host.calls.rpc.filter(call => call.method === method)
+  const start = async (extra = {}) => {
+    pollGate = () => new Promise(() => {})
+    const host = await streamingBoot(extra)
+    pill(host, "dictate").run()
+    await flush(20)
+    return host
+  }
+
+  await test("a late capture after Cancel is released in the original location", async () => {
+    let ready
+    const host = await start({ rpc: { nemotronCaptureStart: () => new Promise(resolve => { ready = resolve }) } })
+    assertEqual(pill(host, "dictate").show().label, "Iniciando…")
+    command(host, "cancel").run()
+    ready({ id: "late" })
+    await flush(20)
+    const [cancel] = callsOf(host, "nemotronCancel")
+    assertEqual(cancel.input.id, "late")
+    assertEqual(cancel.scope.directory, host.session.directory)
+    assertEqual(pill(host, "dictate").show().label, "Dictar")
+    assertEqual(callsOf(host, "nemotronCapturePoll").length, 0)
+  })
+
+  await test("Send and repeated Enter wait for the same final result and preserve queue mode", async () => {
+    let finish
+    const host = await start({
+      composerText: "draft", delivery: "queue",
+      rpc: { nemotronStop: () => new Promise(resolve => { finish = resolve }) },
+    })
+    const send = pill(host, "send")
+    assertEqual(send.show().label, "Enviar")
+    send.run()
+    command(host, "send-dictation").run()
+    send.run()
+    assertEqual(callsOf(host, "nemotronStop").length, 1)
+    assertEqual(callsOf(host, "POST").length, 0)
+    finish({ text: "final words" })
+    await flush(25)
+    const posts = callsOf(host, "POST")
+    assertEqual(posts.length, 1)
+    assertEqual(posts[0].body.text, "draft final words")
+    assertEqual(posts[0].body.delivery, "queue")
+    assertEqual(send.show(), null)
+  })
+
+  await test("native Send pairs the visible draft with the session and never sends a second POST", async () => {
+    let first = true
+    const host = await start({ composerText: "Check", rpc: {
+      nemotronCapturePoll: () => {
+        if (!first) return new Promise(() => {})
+        first = false
+        return { committed: "the last", tentative: "", error: "" }
+      },
+      nemotronStop: () => ({ text: "the last word", applied: true }),
+    } })
+    const composer = host.services.Composer
+    assertEqual(callsOf(host, "nemotronCaptureStart")[0].input.sessionID, "ses_1")
+    assertEqual(composer.Text(), "Check the last")
+    composer.Submitted.Fire({ sessionId: "ses_2" })
+    assertEqual(callsOf(host, "nemotronStop").length, 0)
+    composer.SetText("")
+    composer.Submitted.Fire({ sessionId: "ses_1" })
+    composer.SetText("next draft")
+    await flush(20)
+    const [stop] = callsOf(host, "nemotronStop")
+    assertEqual(stop.input.submitted.base, "Check")
+    assertEqual(stop.input.submitted.preview, "the last")
+    assertEqual(composer.Text(), "next draft")
+    assertEqual(callsOf(host, "POST").length, 0)
+  })
+
+  await test("poll failure releases the mic and allows recording again", async () => {
+    const host = await start({ rpc: { nemotronCapturePoll: () => ({ error: "input disconnected" }) } })
+    assertEqual(pill(host, "dictate").show().label, "Dictar")
+    assertEqual(callsOf(host, "nemotronCancel").length, 1)
+    assert(!command(host, "send-dictation").enabled())
+    pill(host, "dictate").run()
+    await flush(20)
+    assertEqual(callsOf(host, "nemotronCaptureStart").length, 2)
+  })
+
+  await test("a session switch during Send cannot edit or submit in the new session", async () => {
+    let finish
+    const host = await start({ rpc: { nemotronStop: () => new Promise(resolve => { finish = resolve }) } })
+    pill(host, "send").run()
+    host.session.id = "ses_2"
+    host.services.Composer.SetText("other session")
+    host.services.Sessions.RoutedChanged.Fire(host.session)
+    finish({ text: "old recording" })
+    await flush(20)
+    assertEqual(host.services.Composer.Text(), "other session")
+    assertEqual(callsOf(host, "POST").length, 0)
+    assertEqual(callsOf(host, "nemotronCancel").length, 1)
+  })
+
+  await test("stopping with silence or a failed RPC never submits a pre-existing draft", async () => {
+    for (const response of [{ text: "" }, { ok: false, error: "offline" }]) {
+      const host = await start({ composerText: "unsent", rpc: { nemotronStop: () => response } })
+      pill(host, "send").run()
+      await flush(20)
+      assertEqual(host.services.Composer.Text(), "unsent")
+      assertEqual(callsOf(host, "POST").length, 0)
+      assertEqual(pill(host, "dictate").show().label, "Dictar")
+    }
+  })
+
+  await test("a successful send does not erase text typed while the request is pending", async () => {
+    let done
+    const host = await start({ request: () => new Promise(resolve => { done = resolve }) })
+    pill(host, "send").run()
+    await flush(20)
+    host.services.Composer.SetText("next thought")
+    done({ ok: true })
+    await flush(20)
+    assertEqual(host.services.Composer.Text(), "next thought")
+  })
+
+  await test("Cancel preserves manually edited words and ignores late poll results", async () => {
+    let count = 0, release
+    const host = await start({ composerText: "start", rpc: {
+      nemotronCapturePoll: () => ++count === 1
+        ? { committed: "preview", tentative: "more", error: "" }
+        : new Promise(resolve => { release = resolve }),
+    } })
+    assertEqual(host.services.Composer.Text(), "start preview")
+    host.services.Composer.SetText("start with my own edit")
+    command(host, "cancel").run()
+    release({ committed: "late", tentative: "", error: "" })
+    await flush(20)
+    assertEqual(host.services.Composer.Text(), "start with my own edit")
+    assertEqual(host.calls.composer.ghost, "")
+    assertEqual(callsOf(host, "POST").length, 0)
   })
 
   await test("streaming can be turned off to keep batch transcription", async () => {
