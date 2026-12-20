@@ -760,7 +760,7 @@ async function main() {
       platform: "macos",
       rpc: {
         capabilities: () => ({ platform: "macos", engines: ["nemotron"] }),
-        nemotronStart: async () => "stream-1",
+        nemotronStart: async () => ({ id: "stream-1" }),
         nemotronFeed: async () => ({ committed: "hola", tentative: "mundo", isFinal: false }),
         nemotronStop: async () => ({ text: "hola mundo" }),
         ...(extra.rpc || {}),

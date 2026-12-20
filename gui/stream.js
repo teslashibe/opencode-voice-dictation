@@ -167,11 +167,13 @@ function createStream(deps) {
     feedChain = Promise.resolve()
 
     try {
-      streamId = await rpc(
+      const started = await rpc(
         "nemotronStart",
         { language: nemotron.get().language, model: nemotron.get().model },
         { timeout: 120 },
       )
+      // The RPC answers { id }; tolerate a bare id string as well.
+      streamId = started && typeof started === "object" ? started.id : started
       if (gen !== generation) return false
 
       const args =
