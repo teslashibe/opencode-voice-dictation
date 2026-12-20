@@ -150,6 +150,7 @@ module.exports = plugin.defineWindow((ctx) => {
   })
 
   const stream = createStream({
+    processService: Process,
     audio: Audio,
     rpc,
     composer: Composer,
@@ -157,7 +158,7 @@ module.exports = plugin.defineWindow((ctx) => {
     t,
     changed,
     toast: Toast,
-    appLocale,
+    platform: () => App.Platform,
   })
 
   const settings = createSettings({
@@ -452,10 +453,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 {
                   audio,
                   mime: "audio/wav",
-                  language:
-                    nemotron.get().language === "auto"
-                      ? appLocale() || "auto"
-                      : nemotron.get().language,
+                  language: nemotron.get().language,
                   model: nemotron.get().model,
                 },
                 { timeout: 300 },

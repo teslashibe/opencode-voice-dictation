@@ -402,6 +402,15 @@ export class NemotronEngine {
     }
   }
 
+  private resolveAutoLanguage(value: string | undefined, supported: readonly string[]): string | undefined {
+    if (value && value !== "auto") return resolveNemotronLanguage(value, supported)
+    try {
+      const sys = Intl.DateTimeFormat().resolvedOptions().locale
+      if (sys) return resolveNemotronLanguage(sys, supported)
+    } catch {}
+    return undefined
+  }
+
   async transcribe(input: {
     audio: string
     mime: string
@@ -412,7 +421,7 @@ export class NemotronEngine {
     const model = await this.model(input.model)
     const pcm = await toPcm(input.audio, input.mime)
     const result = await model.transcribe(pcm, {
-      language: resolveNemotronLanguage(input.language, model.capabilities.languages),
+      language: this.resolveAutoLanguage(input.language, model.capabilities.languages),
       timestamps: "none",
     })
 
@@ -425,7 +434,7 @@ export class NemotronEngine {
     const session = model.createSession()
     try {
       const stream = await session.stream({
-        language: resolveNemotronLanguage(input.language, model.capabilities.languages),
+        language: this.resolveAutoLanguage(input.language, model.capabilities.languages),
         commitPolicy: "stable_prefix",
       })
       const id = randomUUID()

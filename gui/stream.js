@@ -1,9 +1,12 @@
-// Live streaming dictation backed by server-side microphone capture.
-//
-// The server spawns ffmpeg (`avfoundation` on macOS, `pulse` on Linux) and
-// feeds Float32 PCM chunks directly into the Nemotron stream in memory. The
-// window half starts the capture, polls `nemotronCapturePoll` for committed
-// and tentative text, and calls `nemotronStop` to finalize.
+// Live streaming dictation: ffmpeg microphone capture through the host Process
+// service, fed chunk by chunk into the server's Nemotron streaming RPCs, with
+// committed text written into the composer as you speak and tentative words
+// shown as ghost text. The host Audio capture API only returns bytes on stop,
+// so live capture goes through ffmpeg instead.
+
+const { encode } = require("./base64")
+
+const SAMPLE_BYTES_PER_MS = 16 * 4 // 16 kHz mono Float32 LE
 
 function joinText(base, text) {
   if (!text) return base
@@ -24,47 +27,74 @@ function parseAvfoundationAudioDevices(output) {
 }
 
 function createStream(deps) {
-  const { audio, rpc, composer, stores, t, changed, toast, appLocale } = deps
+  const { processService, audio, rpc, composer, stores, t, changed, toast, platform } = deps
   const nemotron = stores.nemotron
   const recorder = stores.recorder
 
   let state = "idle" // idle | starting | listening | stopping
+  let handle
   let streamId
   let generation = 0
   let baseText = ""
   let committed = ""
   let tentative = ""
-  let lastRendered = ""
-  let lastGhost = ""
+  let pending = []
+  let pendingBytes = 0
+  let feedChain = Promise.resolve()
+  let ffmpegPath = ""
+  let stderrTail = ""
+
+  // The desktop app's PATH may lack Homebrew prefixes, so resolve an absolute
+  // ffmpeg path once instead of relying on the name.
+  const FFMPEG_CANDIDATES = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "ffmpeg"]
+  const resolveFfmpeg = async () => {
+    if (ffmpegPath) return ffmpegPath
+    for (const candidate of FFMPEG_CANDIDATES) {
+      try {
+        const res = await processService.RunAsync({ program: candidate, args: ["-version"] })
+        if (res && res.ok) {
+          ffmpegPath = candidate
+          return candidate
+        }
+      } catch {}
+    }
+    throw new Error(t("error.ffmpeg"))
+  }
 
   const active = () => state === "starting" || state === "listening"
   const stateNow = () => state
   const snapshot = () => joinText(baseText, committed)
 
-  const render = (force) => {
-    const nextText = joinText(baseText, committed)
-    const nextGhost = tentative || ""
-    if (force || nextText !== lastRendered) {
-      lastRendered = nextText
-      composer.SetText(nextText)
-    }
-    if (force || nextGhost !== lastGhost) {
-      lastGhost = nextGhost
-      if (nextGhost) composer.SetGhostText(nextGhost)
-      else composer.ClearGhostText()
-    }
+  const chunkBytes = () => {
+    const ms = Number(nemotron.get().chunkMs) || 240
+    return Math.max(1600, Math.round(ms * SAMPLE_BYTES_PER_MS))
+  }
+
+  const render = () => {
+    composer.SetText(joinText(baseText, committed))
+    if (tentative) composer.SetGhostText(tentative)
+    else composer.ClearGhostText()
     changed.Fire()
   }
 
   const reset = () => {
     state = "idle"
+    handle = undefined
     streamId = undefined
+    pending = []
+    pendingBytes = 0
+    feedChain = Promise.resolve()
     changed.Fire()
   }
 
   const fail = (cause) => {
     const message = cause instanceof Error ? cause.message : String(cause)
     generation++
+    if (handle) {
+      try {
+        handle.Kill()
+      } catch {}
+    }
     if (streamId) {
       const id = streamId
       void rpc("nemotronCancel", { id }).catch(() => {})
@@ -76,52 +106,71 @@ function createStream(deps) {
     toast.Show({ variant: "error", title: t("pill.title"), description: `${t("error.stream")} ${message}` })
   }
 
-  /** Resolves the human-readable microphone name for the server's device matcher. */
-  const resolveDeviceName = async () => {
+  const takeBytes = (count) => {
+    const out = new Uint8Array(count)
+    let offset = 0
+    while (offset < count && pending.length > 0) {
+      const head = pending[0]
+      const take = Math.min(head.length, count - offset)
+      out.set(head.subarray(0, take), offset)
+      offset += take
+      if (take === head.length) pending.shift()
+      else pending[0] = head.subarray(take)
+    }
+    pendingBytes -= offset
+    return out
+  }
+
+  const enqueueFeed = (bytes) => {
+    const gen = generation
+    const id = streamId
+    feedChain = feedChain
+      .then(async () => {
+        if (gen !== generation || !id) return
+        const update = await rpc("nemotronFeed", { id, pcm: encode(bytes) }, { timeout: 60 })
+        if (gen !== generation) return
+        committed = (update && update.committed) || committed
+        tentative = (update && update.tentative) || ""
+        render()
+      })
+      .catch((cause) => {
+        if (gen === generation) fail(cause)
+      })
+  }
+
+  const onChunk = (chunk) => {
+    if (state !== "listening" && state !== "stopping") return
+    const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)
+    if (bytes.length === 0) return
+    pending.push(bytes)
+    pendingBytes += bytes.length
+    const size = chunkBytes()
+    while (pendingBytes >= size) enqueueFeed(takeBytes(size))
+  }
+
+  /** Picks the avfoundation audio device index matching the configured host microphone. */
+  const resolveDevice = async () => {
+    let hostDevices = []
     try {
-      const hostDevices = (await audio.ListInputDevicesAsync()) || []
-      const wanted = recorder.get().deviceId
-      const match =
-        hostDevices.find((device) => device.id === wanted) ||
-        hostDevices.find((device) => device.isDefault)
-      if (match && match.name) return match.name
+      hostDevices = (await audio.ListInputDevicesAsync()) || []
     } catch {}
-    return ""
-  }
-
-  /** Uses the configured language, or the app locale when set to `auto` for faster/steadier recognition. */
-  const effectiveLanguage = () => {
-    const configured = nemotron.get().language
-    if (configured && configured !== "auto") return configured
-    const locale = typeof appLocale === "function" ? appLocale() : ""
-    return locale || "auto"
-  }
-
-  const pollLoop = (gen, id) => {
-    task.spawn(async () => {
-      while (gen === generation && state === "listening" && streamId === id) {
-        await task.wait(0.18)
-        if (gen !== generation || state !== "listening" || streamId !== id) break
-        try {
-          const update = await rpc("nemotronCapturePoll", { id }, { timeout: 30 })
-          if (gen !== generation || state !== "listening") break
-          if (update && update.error) {
-            fail(new Error(update.error))
-            return
-          }
-          if (update) {
-            committed = update.committed || committed
-            tentative = update.tentative || ""
-            render(false)
-          }
-        } catch (cause) {
-          if (gen === generation && state === "listening") {
-            fail(cause)
-            return
-          }
-        }
+    const wanted = recorder.get().deviceId
+    const hostMatch =
+      hostDevices.find((device) => device.id === wanted) ||
+      hostDevices.find((device) => device.isDefault)
+    try {
+      const listing = await processService.RunAsync({
+        program: await resolveFfmpeg(),
+        args: ["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+      })
+      const devices = parseAvfoundationAudioDevices(`${listing.stderr || ""}${listing.stdout || ""}`)
+      if (hostMatch) {
+        const hit = devices.find((device) => device.name === hostMatch.name)
+        if (hit) return hit.index
       }
-    })
+      if (devices.length > 0) return devices[0].index
+    } catch {}
+    return "0"
   }
 
   const start = async () => {
@@ -132,29 +181,55 @@ function createStream(deps) {
     baseText = composer.Text()
     committed = ""
     tentative = ""
-    lastRendered = baseText
-    lastGhost = ""
+    pending = []
+    pendingBytes = 0
+    feedChain = Promise.resolve()
 
     try {
-      const device = await resolveDeviceName()
-      if (gen !== generation) return false
-
       const started = await rpc(
-        "nemotronCaptureStart",
-        {
-          language: effectiveLanguage(),
-          model: nemotron.get().model,
-          chunkMs: Number(nemotron.get().chunkMs) || 240,
-          device,
-        },
+        "nemotronStart",
+        { language: nemotron.get().language, model: nemotron.get().model },
         { timeout: 120 },
       )
+      // The RPC answers { id }; tolerate a bare id string as well.
       streamId = started && typeof started === "object" ? started.id : started
-      if (gen !== generation || !streamId) return false
+      if (gen !== generation) return false
 
+      const ffmpeg = await resolveFfmpeg()
+      const args =
+        platform() === "macos"
+          ? ["-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", `:${await resolveDevice()}`, "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1"]
+          : ["-hide_banner", "-loglevel", "error", "-f", "pulse", "-i", "default", "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1"]
+      if (gen !== generation) return false
+
+      stderrTail = ""
+      handle = processService.Spawn({ program: ffmpeg, args, encoding: "bytes" })
+      handle.OutputBytes.Connect((stream, chunk) => {
+        if (gen !== generation) return
+        if (stream === "stdout") onChunk(chunk)
+        else if (stream === "stderr") {
+          // stderr is diagnostic text; decode UTF-8 when available, else ASCII.
+          let text = ""
+          const Decoder = /** @type {any} */ (globalThis).TextDecoder
+          if (Decoder) {
+            try {
+              text = new Decoder().decode(chunk)
+            } catch {}
+          }
+          if (!text) {
+            for (let i = 0; i < chunk.length; i++) text += String.fromCharCode(chunk[i])
+          }
+          stderrTail = (stderrTail + text).slice(-500)
+        }
+      })
+      handle.Exited.Connect((exit) => {
+        if (gen !== generation) return
+        if (state === "listening") {
+          fail(new Error(stderrTail.trim() || (exit && exit.error) || t("error.exit")))
+        }
+      })
       state = "listening"
       changed.Fire()
-      pollLoop(gen, streamId)
       return true
     } catch (cause) {
       if (gen === generation) fail(cause)
@@ -162,13 +237,20 @@ function createStream(deps) {
     }
   }
 
-  /** Stops capture, finalizes the stream and writes the full text. */
+  /** Stops capture, flushes the tail, finalizes the stream and writes the full text. */
   const stop = async () => {
     if (!active() && state !== "stopping") return snapshot()
     state = "stopping"
     changed.Fire()
-    const gen = ++generation
+    const gen = generation
     const id = streamId
+    if (handle) {
+      try {
+        handle.Kill()
+      } catch {}
+    }
+    if (pendingBytes > 0) enqueueFeed(takeBytes(pendingBytes))
+    await feedChain.catch(() => {})
     let text = committed
     if (id) {
       try {
@@ -181,7 +263,7 @@ function createStream(deps) {
     if (gen === generation) {
       committed = text
       tentative = ""
-      render(true)
+      render()
       reset()
     }
     return joinText(baseText, text)
@@ -190,6 +272,11 @@ function createStream(deps) {
   const cancel = () => {
     if (state === "idle") return
     generation++
+    if (handle) {
+      try {
+        handle.Kill()
+      } catch {}
+    }
     if (streamId) {
       const id = streamId
       void rpc("nemotronCancel", { id }).catch(() => {})
