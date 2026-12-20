@@ -58,6 +58,8 @@ interface ActiveStream {
 
 const WHISPER_SERVER_BIN = "/opt/homebrew/bin/whisper-server"
 const WHISPER_PORT = 18993
+let sharedWhisperReady: Promise<boolean> | undefined
+let sharedWhisperChild: ChildProcess | undefined
 
 function fastWhisperModelPath(): string {
   return join(homedir(), ".local", "share", "whisper-cpp", "ggml-large-v3-turbo-q5_0.bin")
@@ -377,49 +379,66 @@ export class NemotronEngine {
 
   private async ensureWhisperServer(): Promise<boolean> {
     if (!this.hasFastWhisper()) return false
-    if (this.whisperReady) return await this.whisperReady
+    if (sharedWhisperReady) return await sharedWhisperReady
 
-    this.whisperReady = (async () => {
+    const lockDir = join(tmpdir(), "opencode-whisper-server.lock")
+    sharedWhisperReady = (async () => {
       try {
         const probe = await fetch(`http://127.0.0.1:${WHISPER_PORT}/`)
         if (probe.ok) return true
       } catch {}
 
-      const child = spawn(
-        WHISPER_SERVER_BIN,
-        [
-          "-m",
-          fastWhisperModelPath(),
-          "--host",
-          "127.0.0.1",
-          "--port",
-          String(WHISPER_PORT),
-          "-l",
-          "en",
-          "-fa",
-          "-nt",
-        ],
-        { stdio: ["ignore", "ignore", "ignore"], detached: false },
-      )
-      this.whisperChild = child
-      child.once("exit", () => {
-        if (this.whisperChild === child) {
-          this.whisperChild = undefined
-          this.whisperReady = undefined
-        }
-      })
-
-      for (let i = 0; i < 40; i++) {
-        await new Promise((r) => setTimeout(r, 150))
-        try {
-          const res = await fetch(`http://127.0.0.1:${WHISPER_PORT}/`)
-          if (res.ok) return true
-        } catch {}
+      let acquired = false
+      try {
+        mkdirSync(lockDir)
+        acquired = true
+      } catch {
+        // Another location instance is already spawning whisper-server; wait for it.
       }
-      return false
+
+      if (acquired) {
+        const child = spawn(
+          WHISPER_SERVER_BIN,
+          [
+            "-m",
+            fastWhisperModelPath(),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            String(WHISPER_PORT),
+            "-l",
+            "en",
+            "-fa",
+            "-nt",
+          ],
+          { stdio: ["ignore", "ignore", "ignore"], detached: false },
+        )
+        sharedWhisperChild = child
+        this.whisperChild = child
+        child.once("exit", () => {
+          rmSync(lockDir, { recursive: true, force: true })
+          if (sharedWhisperChild === child) {
+            sharedWhisperChild = undefined
+            sharedWhisperReady = undefined
+          }
+        })
+      }
+
+      try {
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => setTimeout(r, 150))
+          try {
+            const res = await fetch(`http://127.0.0.1:${WHISPER_PORT}/`)
+            if (res.ok) return true
+          } catch {}
+        }
+        return false
+      } finally {
+        if (acquired) rmSync(lockDir, { recursive: true, force: true })
+      }
     })()
 
-    return await this.whisperReady
+    return await sharedWhisperReady
   }
 
   private async whisperInfer(pcm16: Buffer): Promise<string> {
