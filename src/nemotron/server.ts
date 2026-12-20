@@ -384,7 +384,6 @@ export class NemotronEngine {
   private loaded: { key: ModelKey; model: TranscribeModel } | undefined
   private active: ActiveStream | undefined
   private admitting?: VoiceSubmission
-  private deviceCache: Map<string, string> = new Map()
   private whisperChild: ChildProcess | undefined
   private startingCapture = false
   private disposed = false
@@ -779,7 +778,6 @@ export class NemotronEngine {
     active.closed = new Promise((resolve) => {
       child.once("close", (code) => {
         if (this.active === active && !active.stopping) {
-          this.deviceCache.clear()
           active.error ||= stderr.trim() || `ffmpeg exited with code ${code ?? "unknown"}`
         }
         resolve()
@@ -789,39 +787,32 @@ export class NemotronEngine {
   }
 
   private async resolveCaptureDevice(ffmpegPath: string, wanted?: string): Promise<string> {
-    if (process.platform !== "darwin") return wanted || "default"
-    if (wanted && /^\d+$/.test(wanted)) return wanted
-    const cacheKey = wanted || "__default__"
-    const cached = this.deviceCache.get(cacheKey)
-    if (cached !== undefined) return cached
-    return await new Promise<string>((resolve) => {
+    // macOS can reorder identically named inputs when the audio route changes.
+    // ":default" resolves the actual Core Audio default when ffmpeg opens it.
+    if (!wanted || wanted === "default") return "default"
+    if (process.platform !== "darwin" || /^\d+$/.test(wanted)) return wanted
+    return await new Promise<string>((resolve, reject) => {
       const child = spawn(ffmpegPath, ["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""], {
         stdio: ["ignore", "pipe", "pipe"],
+        timeout: 3000,
       })
       let out = ""
       child.stdout?.setEncoding("utf8")
       child.stderr?.setEncoding("utf8")
       child.stdout?.on("data", (c: string) => (out += c))
       child.stderr?.on("data", (c: string) => (out += c))
-      child.once("error", () => resolve("0"))
+      child.once("error", reject)
       child.once("close", () => {
         const section = out.split("AVFoundation audio devices:")[1] || ""
-        const pattern = /\[(\d+)\]\s+([^\[]+?)\s+\[uid:/g
+        const pattern = /\[(\d+)\]\s+([^\[\r\n]+?)(?:\s+\[uid:|[\r\n]|$)/g
         const devices: Array<{ index: string; name: string }> = []
         let match: RegExpExecArray | null
         while ((match = pattern.exec(section)) !== null) {
           devices.push({ index: match[1]!, name: match[2]!.trim() })
         }
-        if (wanted) {
-          const hit = devices.find((d) => d.name === wanted || d.name.toLowerCase().includes(wanted.toLowerCase()))
-          if (hit) {
-            this.deviceCache.set(cacheKey, hit.index)
-            return resolve(hit.index)
-          }
-        }
-        const picked = devices[0]?.index ?? "0"
-        this.deviceCache.set(cacheKey, picked)
-        resolve(picked)
+        const hit = devices.find((d) => d.name.toLowerCase() === wanted.toLowerCase())
+        if (hit) resolve(hit.index)
+        else reject(new Error("Selected microphone is unavailable. Choose a microphone in Voice dictation settings."))
       })
     })
   }

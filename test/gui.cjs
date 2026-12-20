@@ -335,6 +335,7 @@ function makeHost(options = {}) {
       calls.audio.resume = (calls.audio.resume || 0) + 1
     },
     async ListInputDevicesAsync() {
+      if (options.listDevices) return options.listDevices()
       return options.microphones || [{ id: "mic-1", name: "Micrófono USB", isDefault: true }]
     },
     async StartCaptureAsync(spec) {
@@ -787,7 +788,7 @@ async function main() {
     await flush(15)
     const startCall = host.calls.rpc.find((entry) => entry.kind === "rpc" && entry.method === "nemotronCaptureStart")
     assert(startCall, "nemotronCaptureStart called")
-    assertEqual(startCall.input.device, "Micrófono USB", "device name passed to server")
+    assertEqual(startCall.input.device, "", "use the system default at capture time")
     assertEqual(dictate.show().label, "Escuchando…")
     const rows = dictate.show().rows || []
     assert(rows.some((row) => row.id === "send"), "send row while streaming")
@@ -855,6 +856,82 @@ async function main() {
   const pill = (host, id) => host.calls.pills.find(entry => entry.spec.id === id).spec
   const command = (host, id) => host.calls.commands.find(entry => entry.spec.id === id).spec
   const callsOf = (host, method) => host.calls.rpc.filter(call => call.method === method)
+  const readThenDictate = async (options = {}) => {
+    let polled = false
+    const host = await streamingBoot({
+      ...options,
+      rpc: {
+        ...options.rpc,
+        nemotronCapturePoll: () => {
+          if (polled) return new Promise(() => {})
+          polled = true
+          return { committed: "live words", tentative: "", error: "" }
+        },
+      },
+    })
+    pill(host, "read").run()
+    await flush(25)
+    pill(host, "dictate").run()
+    await flush(25)
+    return host
+  }
+
+  await test("Read finishes, then Dictate streams even if the playback device list is stuck", async () => {
+    const host = await readThenDictate({ listDevices: () => new Promise(() => {}) })
+    assertEqual(host.calls.audio.playBytes.length, 1)
+    assertEqual(host.services.Composer.Text(), "live words")
+    assertEqual(callsOf(host, "nemotronCaptureStart")[0].input.device, "")
+    assertEqual(host.calls.audio.stop || 0, 0, "idle playback needs no extra stop")
+    command(host, "cancel").run()
+  })
+
+  await test("a delayed Read response cannot start speaking over dictation", async () => {
+    let reply
+    const host = await readThenDictate({ request: () => new Promise(resolve => { reply = resolve }) })
+    reply({ ok: true, json: { data: [{ text: "late response" }] } })
+    await flush(25)
+    assertEqual(callsOf(host, "edgeSpeak").length, 0)
+    assertEqual(host.services.Composer.Text(), "live words")
+    command(host, "cancel").run()
+  })
+
+  await test("switching to Dictate while a voice lookup is pending cancels Read", async () => {
+    let voices
+    const host = await readThenDictate({ rpc: {
+      edgeVoices: () => new Promise(resolve => { voices = resolve }),
+    } })
+    voices([{ id: "es", locale: "es-ES", label: "Test" }])
+    await flush(25)
+    assertEqual(callsOf(host, "edgeSpeak").length, 0)
+    assertEqual(host.services.Composer.Text(), "live words")
+    command(host, "cancel").run()
+  })
+
+  await test("interrupting audio starts streaming without a delayed system voice fallback", async () => {
+    let complete
+    const host = await readThenDictate({ playBytes: () => new Promise(resolve => { complete = resolve }) })
+    assertEqual(host.calls.audio.stop, 1)
+    complete(false)
+    await flush(20)
+    assertEqual(host.calls.audio.speak, undefined)
+    assertEqual(pill(host, "dictate").show().label, "Escuchando…")
+    assertEqual(host.services.Composer.Text(), "live words")
+    command(host, "cancel").run()
+  })
+
+  await test("an explicitly selected microphone still reaches live capture", async () => {
+    const host = await streamingBoot()
+    const settings = host.calls.settingsPage.spec
+    settings.render(view)
+    await flush(15)
+    const row = findRow(settings.render(view), "microphone")
+    row.children[0].children[0].props.onChange({ value: "mic-1" })
+    pollGate = () => new Promise(() => {})
+    pill(host, "dictate").run()
+    await flush(20)
+    assertEqual(callsOf(host, "nemotronCaptureStart")[0].input.device, "Micrófono USB")
+    command(host, "cancel").run()
+  })
   const start = async (extra = {}) => {
     pollGate = () => new Promise(() => {})
     const host = await streamingBoot(extra)

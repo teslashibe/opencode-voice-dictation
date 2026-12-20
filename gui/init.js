@@ -631,13 +631,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
     void (async () => {
       try {
-        const text = await speaker.lastAssistantText()
-        if (!text.trim()) {
-          showToast("default", t("read.title"), t("read.empty"))
-          return
-        }
-        const started = await speaker.speak(text)
-        if (!started) showToast("default", t("read.title"), t("read.empty"))
+        const started = await speaker.readLast()
+        if (started === false) showToast("default", t("read.title"), t("read.empty"))
       } catch (cause) {
         showToast(
           "error",

@@ -85,7 +85,11 @@ function captureProcess() {
   return child
 }
 let capture
-mocks["node:child_process"] = { spawn: () => (capture = captureProcess()) }
+mocks["node:child_process"] = { spawn: (_path, args) => {
+  capture = captureProcess()
+  capture.args = args
+  return capture
+} }
 
 // The language catalog has no imports of its own, so it loads as TypeScript.
 mocks["../languages.js"] = loadTs(join(root, "src", "languages.ts"), (name) => require(name))
@@ -134,6 +138,18 @@ async function run() {
     if (update.tentative !== " parcial") throw new Error(update.tentative)
     const final = await engine.stop(id)
     if (final.text !== "texto parcial") throw new Error(final.text)
+    engine.dispose()
+  })
+
+  await test("automatic capture follows the current default instead of a cached device index", async () => {
+    const engine = new NemotronEngine()
+    engine.ensureWhisperServer = async () => true
+    for (let i = 0; i < 2; i++) {
+      const id = await engine.startCapture({ language: "en", model: "q5_k_m", device: "" })
+      const args = capture.args
+      assert.equal(args[args.indexOf("-i") + 1], process.platform === "darwin" ? ":default" : "default")
+      engine.cancel(id)
+    }
     engine.dispose()
   })
 

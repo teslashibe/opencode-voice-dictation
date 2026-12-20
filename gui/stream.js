@@ -78,17 +78,15 @@ function createStream(deps) {
     toast.Show({ variant: "error", title: t("pill.title"), description: `${t("error.stream")} ${message}` })
   }
 
-  /** Resolves the human-readable microphone name for the server's device matcher. */
+  // Let AVFoundation/PulseAudio open the default at capture time. Listing
+  // devices during playback teardown can block, and names need not be unique.
   const resolveDeviceName = async () => {
-    try {
-      const hostDevices = (await audio.ListInputDevicesAsync()) || []
-      const wanted = recorder.get().deviceId
-      const match =
-        hostDevices.find((device) => device.id === wanted) ||
-        hostDevices.find((device) => device.isDefault)
-      if (match && match.name) return match.name
-    } catch {}
-    return ""
+    const wanted = recorder.get().deviceId
+    if (!wanted) return ""
+    const hostDevices = (await audio.ListInputDevicesAsync()) || []
+    const match = hostDevices.find((device) => device.id === wanted)
+    if (!match || !match.name) throw new Error(t("error.mic"))
+    return match.name
   }
 
   /** Uses the configured language, or the app locale when set to `auto` for faster/steadier recognition. */
