@@ -41,13 +41,63 @@ export interface NemotronStreamUpdate {
 
 interface ActiveStream {
   id: string
-  session: Session
-  stream: Stream
+  session?: Session
+  stream?: Stream
   child?: ChildProcess
   feedChain?: Promise<void>
   pending?: Buffer
   error?: string
   stopping?: boolean
+  whisperMode?: boolean
+  pcmChunks?: Buffer[]
+  pcmBytes?: number
+  transcribedBytes?: number
+  liveText?: string
+  inferPromise?: Promise<void>
+}
+
+const WHISPER_SERVER_BIN = "/opt/homebrew/bin/whisper-server"
+const WHISPER_PORT = 18993
+
+function fastWhisperModelPath(): string {
+  return join(homedir(), ".local", "share", "whisper-cpp", "ggml-large-v3-turbo-q5_0.bin")
+}
+
+function pcm16ToWav(pcm: Buffer): Buffer {
+  const header = Buffer.alloc(44)
+  header.write("RIFF", 0)
+  header.writeUInt32LE(36 + pcm.length, 4)
+  header.write("WAVE", 8)
+  header.write("fmt ", 12)
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20) // PCM
+  header.writeUInt16LE(1, 22) // mono
+  header.writeUInt32LE(16000, 24)
+  header.writeUInt32LE(32000, 28)
+  header.writeUInt16LE(2, 32)
+  header.writeUInt16LE(16, 34)
+  header.write("data", 36)
+  header.writeUInt32LE(pcm.length, 40)
+  return Buffer.concat([header, pcm])
+}
+
+function pcm16Rms(pcm: Buffer): number {
+  const samples = Math.floor(pcm.length / 2)
+  if (samples === 0) return 0
+  let sum = 0
+  for (let i = 0; i < samples; i++) {
+    const s = pcm.readInt16LE(i * 2)
+    sum += s * s
+  }
+  return Math.sqrt(sum / samples)
+}
+
+function cleanWhisperText(raw: string): string {
+  return raw
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
 }
 
 function dataRoot(): string {
@@ -313,10 +363,87 @@ export class NemotronEngine {
   private loaded: { key: ModelKey; model: TranscribeModel } | undefined
   private active: ActiveStream | undefined
   private deviceCache: Map<string, string> = new Map()
+  private whisperChild: ChildProcess | undefined
+  private whisperReady: Promise<boolean> | undefined
   private error = ""
+
+  private hasFastWhisper(): boolean {
+    return (
+      process.platform === "darwin" &&
+      existsSync(WHISPER_SERVER_BIN) &&
+      existsSync(fastWhisperModelPath())
+    )
+  }
+
+  private async ensureWhisperServer(): Promise<boolean> {
+    if (!this.hasFastWhisper()) return false
+    if (this.whisperReady) return await this.whisperReady
+
+    this.whisperReady = (async () => {
+      try {
+        const probe = await fetch(`http://127.0.0.1:${WHISPER_PORT}/`)
+        if (probe.ok) return true
+      } catch {}
+
+      const child = spawn(
+        WHISPER_SERVER_BIN,
+        [
+          "-m",
+          fastWhisperModelPath(),
+          "--host",
+          "127.0.0.1",
+          "--port",
+          String(WHISPER_PORT),
+          "-l",
+          "en",
+          "-fa",
+          "-nt",
+        ],
+        { stdio: ["ignore", "ignore", "ignore"], detached: false },
+      )
+      this.whisperChild = child
+      child.once("exit", () => {
+        if (this.whisperChild === child) {
+          this.whisperChild = undefined
+          this.whisperReady = undefined
+        }
+      })
+
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 150))
+        try {
+          const res = await fetch(`http://127.0.0.1:${WHISPER_PORT}/`)
+          if (res.ok) return true
+        } catch {}
+      }
+      return false
+    })()
+
+    return await this.whisperReady
+  }
+
+  private async whisperInfer(pcm16: Buffer): Promise<string> {
+    if (pcm16.length < 4800 || pcm16Rms(pcm16) < 120) return ""
+    const wav = pcm16ToWav(pcm16)
+    const form = new FormData()
+    form.append("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "speech.wav")
+    form.append("response_format", "json")
+    form.append("temperature", "0.0")
+    const res = await fetch(`http://127.0.0.1:${WHISPER_PORT}/inference`, {
+      method: "POST",
+      body: form,
+    })
+    if (!res.ok) return ""
+    const data = (await res.json()) as { text?: string }
+    return cleanWhisperText(data.text || "")
+  }
 
   /** Preloads an installed model in the background so the first dictation is instant. */
   async warmup(model = "q5_k_m"): Promise<void> {
+    if (this.hasFastWhisper()) {
+      void this.ensureWhisperServer()
+      return
+    }
     const key = modelKey(model)
     if (!existsSync(modelPath(key))) return
     try {
@@ -448,7 +575,7 @@ export class NemotronEngine {
 
   async feed(id: string, pcm: string): Promise<NemotronStreamUpdate> {
     const active = this.active
-    if (!active || active.id !== id) throw new Error("The Nemotron stream is no longer active.")
+    if (!active || active.id !== id || !active.stream) throw new Error("The Nemotron stream is no longer active.")
 
     const update = await active.stream.feed(pcmFromBase64(pcm))
     const text = active.stream.text
@@ -456,9 +583,10 @@ export class NemotronEngine {
   }
 
   /**
-   * Starts a server-side ffmpeg microphone capture that feeds PCM chunks
-   * directly into the Nemotron stream in memory. Avoids binary process pipes
-   * and base64 chunk uploads from the GUI.
+   * Starts a server-side ffmpeg microphone capture. On macOS with whisper-cpp
+   * installed, uses persistent Metal `whisper-server` (large-v3-turbo) for
+   * high-accuracy live ghost-text previews and instant stop; otherwise feeds
+   * the Nemotron stream in memory.
    */
   async startCapture(input: {
     language: string
@@ -477,12 +605,100 @@ export class NemotronEngine {
       throw new Error(`FFMPEG_MISSING: ffmpeg is required to capture audio. Install it with: ${install}`)
     }
 
+    const useWhisper = await this.ensureWhisperServer()
+    const deviceIndex = await this.resolveCaptureDevice(ffmpeg.path, input.device)
+
+    if (useWhisper) {
+      if (this.active) this.cancel(this.active.id)
+      const id = randomUUID()
+      const active: ActiveStream = {
+        id,
+        whisperMode: true,
+        pcmChunks: [],
+        pcmBytes: 0,
+        transcribedBytes: 0,
+        liveText: "",
+        error: "",
+      }
+      this.active = active
+
+      const args = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "avfoundation",
+        "-i",
+        `:${deviceIndex}`,
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-f",
+        "s16le",
+        "pipe:1",
+      ]
+      const child = spawn(ffmpeg.path, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+      active.child = child
+      let stderr = ""
+      let inferRunning = false
+
+      const maybeTranscribeLive = () => {
+        if (inferRunning || active.stopping || this.active !== active) return
+        const total = active.pcmBytes || 0
+        const prev = active.transcribedBytes || 0
+        if (total - prev < 22400) return // wait for ~0.7s of new audio
+        const full = Buffer.concat(active.pcmChunks || [])
+        const delta = full.subarray(prev)
+        if (pcm16Rms(delta) < 140) {
+          active.transcribedBytes = total
+          return
+        }
+        inferRunning = true
+        const targetBytes = full.length
+        active.inferPromise = (async () => {
+          try {
+            const text = await this.whisperInfer(full)
+            if (this.active === active && text) {
+              active.liveText = text
+              active.transcribedBytes = targetBytes
+            }
+          } catch {
+            // Ignore transient live preview errors; final pass still runs on stop.
+          } finally {
+            inferRunning = false
+          }
+        })()
+      }
+
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (this.active !== active) return
+        const copy = Buffer.from(chunk)
+        active.pcmChunks!.push(copy)
+        active.pcmBytes = (active.pcmBytes || 0) + copy.length
+        maybeTranscribeLive()
+      })
+      child.stderr?.setEncoding("utf8")
+      child.stderr?.on("data", (chunk: string) => {
+        stderr = (stderr + chunk).slice(-500)
+      })
+      child.once("error", (cause) => {
+        if (this.active === active && !active.stopping) active.error = errorText(cause)
+      })
+      child.once("close", (code) => {
+        if (this.active === active && !active.stopping && code !== 0) {
+          active.error = stderr.trim() || `ffmpeg exited with code ${code ?? "unknown"}`
+        }
+      })
+
+      return id
+    }
+
     const id = await this.start({ language: input.language, model: input.model })
     const active = this.active!
     const chunkMs = Number(input.chunkMs) || 240
     const chunkBytes = Math.max(1600, Math.round(chunkMs * 16)) * 4 // 16 kHz mono f32le, 4-byte aligned
 
-    const deviceIndex = await this.resolveCaptureDevice(ffmpeg.path, input.device)
     const args =
       process.platform === "darwin"
         ? ["-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", `:${deviceIndex}`, "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1"]
@@ -498,7 +714,7 @@ export class NemotronEngine {
     const enqueue = (slice: Buffer) => {
       active.feedChain = (active.feedChain || Promise.resolve())
         .then(async () => {
-          if (this.active !== active) return
+          if (this.active !== active || !active.stream) return
           await active.stream.feed(pcmFromBuffer(slice))
         })
         .catch((cause) => {
@@ -574,7 +790,14 @@ export class NemotronEngine {
     if (!active || active.id !== id) {
       return { committed: "", tentative: "", error: "The Nemotron stream is no longer active." }
     }
-    const text = active.stream.text
+    if (active.whisperMode) {
+      return {
+        committed: "",
+        tentative: active.liveText || "",
+        error: active.error || "",
+      }
+    }
+    const text = active.stream!.text
     return {
       committed: text.committed,
       tentative: text.tentative,
@@ -592,23 +815,40 @@ export class NemotronEngine {
         active.child.kill()
       } catch {}
     }
-    if (active.pending && active.pending.length >= 4) {
+
+    if (active.whisperMode) {
+      try {
+        if (active.inferPromise) await active.inferPromise.catch(() => {})
+        const full = Buffer.concat(active.pcmChunks || [])
+        const tail = full.subarray(active.transcribedBytes || 0)
+        // If no new voice energy arrived since the last live pass, return immediately.
+        if (active.liveText && (tail.length < 4800 || pcm16Rms(tail) < 140)) {
+          return { text: active.liveText }
+        }
+        const text = await this.whisperInfer(full)
+        return { text: text || active.liveText || "" }
+      } finally {
+        if (this.active === active) this.active = undefined
+      }
+    }
+
+    if (active.pending && active.pending.length >= 4 && active.stream) {
       const rem = active.pending.subarray(0, active.pending.length - (active.pending.length % 4))
       active.pending = Buffer.alloc(0)
       active.feedChain = (active.feedChain || Promise.resolve())
         .then(async () => {
-          await active.stream.feed(pcmFromBuffer(rem))
+          await active.stream!.feed(pcmFromBuffer(rem))
         })
         .catch(() => {})
     }
     if (active.feedChain) await active.feedChain.catch(() => {})
 
     try {
-      await active.stream.finalize()
-      return { text: active.stream.text.full.trim() }
+      await active.stream!.finalize()
+      return { text: active.stream!.text.full.trim() }
     } finally {
-      active.stream.reset()
-      active.session.dispose()
+      active.stream?.reset()
+      active.session?.dispose()
       if (this.active === active) this.active = undefined
     }
   }
@@ -623,8 +863,8 @@ export class NemotronEngine {
       } catch {}
     }
     this.active = undefined
-    active.stream.reset()
-    active.session.dispose()
+    active.stream?.reset()
+    active.session?.dispose()
   }
 
   delete(model: string): { ok: boolean; error: string } {
@@ -644,6 +884,13 @@ export class NemotronEngine {
 
   dispose(): void {
     if (this.active) this.cancel(this.active.id)
+    if (this.whisperChild) {
+      try {
+        this.whisperChild.kill()
+      } catch {}
+      this.whisperChild = undefined
+      this.whisperReady = undefined
+    }
     this.loaded?.model.dispose()
     this.loaded = undefined
   }
