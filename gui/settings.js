@@ -1102,6 +1102,18 @@ function createSettings(deps) {
     }
 
     if (mode === "nemotron") {
+      if (platform() !== "win32") {
+        dictationRows.push(
+          row(
+            "nemotron-streaming",
+            t("nemotron.streaming"),
+            t("nemotron.streaming.description"),
+            switchControl(t("nemotron.streaming"), nem.streaming !== false, (checked) =>
+              patchNemotron({ streaming: checked }),
+            ),
+          ),
+        )
+      }
       dictationRows.push(
         row(
           "nemotron-model",

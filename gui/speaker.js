@@ -174,10 +174,21 @@ function createSpeaker(deps) {
 
       if (gen !== generation) return
       if (!ok) {
-        pausedFlag = false
-        speakingFlag = false
-        changed.Fire()
-        return
+        // Some hosts fail MP3 byte playback silently; fall back to the OS
+        // voice so Read still speaks instead of dying without a sound.
+        try {
+          ok = await audio.SpeakAsync(blocks[index] || "", { rate })
+        } catch {
+          ok = false
+        }
+        if (gen !== generation) return
+        if (!ok) {
+          pausedFlag = false
+          speakingFlag = false
+          changed.Fire()
+          toast.Show({ variant: "error", title: t("read.title"), description: t("read.error") })
+          return
+        }
       }
 
       return play(index + 1)

@@ -3,6 +3,7 @@ const ui = require("@opencode/ui")
 const { encode } = require("./base64")
 const { createTranslator } = require("./i18n")
 const { createSpeaker } = require("./speaker")
+const { createStream } = require("./stream")
 const { createSettings } = require("./settings")
 const { sendVoiceTypingShortcut, startSystemSpeech, diagnoseSystemSpeech } = require("./dictation")
 const { errorMessage } = require("./errors")
@@ -85,6 +86,7 @@ module.exports = plugin.defineWindow((ctx) => {
     model: "q5_k_m",
     language: "auto",
     chunkMs: 240,
+    streaming: true,
   })
 
   const stores = [
@@ -147,6 +149,18 @@ module.exports = plugin.defineWindow((ctx) => {
     rpc,
   })
 
+  const stream = createStream({
+    processService: Process,
+    audio: Audio,
+    rpc,
+    composer: Composer,
+    stores: { nemotron, recorder },
+    t,
+    changed,
+    toast: Toast,
+    platform: () => App.Platform,
+  })
+
   const settings = createSettings({
     ctx,
     ui,
@@ -197,6 +211,11 @@ module.exports = plugin.defineWindow((ctx) => {
     const mode = engine.get().mode
     return mode === "whisper" || mode === "whispercpp" || mode === "nemotron" ? mode : undefined
   }
+
+  const streamingEnabled = () =>
+    localMode() === "nemotron" &&
+    nemotron.get().streaming !== false &&
+    (App.Platform === "macos" || App.Platform === "linux")
 
   const reason = (code, detail, available) => {
     switch (code) {
@@ -337,6 +356,15 @@ module.exports = plugin.defineWindow((ctx) => {
     speaker.cancel()
     targetSessionKey = currentSessionKey()
 
+    if (streamingEnabled()) {
+      const ok = await stream.start()
+      if (ok) {
+        whisperState = "recording"
+        touch()
+      }
+      return
+    }
+
     try {
       const handle = await Audio.StartCaptureAsync({
         deviceId: recorder.get().deviceId || undefined,
@@ -357,6 +385,12 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const cancelLocal = () => {
+    if (stream.active()) {
+      stream.cancel()
+      whisperState = "idle"
+      touch()
+      return
+    }
     const handle = recordingHandle
     recordingHandle = undefined
     if (handle) {
@@ -369,6 +403,12 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const stopLocal = async () => {
+    if (stream.active()) {
+      await stream.stop()
+      whisperState = "idle"
+      touch()
+      return
+    }
     if (whisperState !== "recording") {
       if (whisperState !== "transcribing") {
         whisperState = "idle"
@@ -487,6 +527,69 @@ module.exports = plugin.defineWindow((ctx) => {
     else startSystem()
   }
 
+  const submitComposer = async () => {
+    const text = Composer.Text().trim()
+    if (!text) return
+    const session = Sessions.Routed()
+    if (!session) {
+      showToast("default", t("pill.title"), t("send.noSession"))
+      Composer.Focus()
+      return
+    }
+    try {
+      const path = `/api/session/${Server.EncodeUri(session.id)}/prompt`
+      const res = await Server.RequestAsync("POST", path, { text })
+      if (res && res.ok) {
+        Composer.SetText("")
+        showToast("success", t("pill.title"), t("send.sent"))
+      } else {
+        showToast("error", t("pill.title"), t("send.error"))
+      }
+    } catch {
+      showToast("error", t("pill.title"), t("send.error"))
+    }
+  }
+
+  /** Claude-style send: stop recording, finalize the transcription, send it. */
+  const sendDictation = () => {
+    void (async () => {
+      if (stream.active()) {
+        await stream.stop()
+        whisperState = "idle"
+        touch()
+      } else if (whisperState === "recording") {
+        await stopLocal()
+      }
+      await submitComposer()
+    })()
+  }
+
+  // Safety net: a prompt submitted while recording stops the capture. With
+  // live streaming the committed words already went out with the prompt, so
+  // any finalized tail is placed back in the composer instead of being lost.
+  // Composer.Submitted arrives with contract 1.22; older typings lack it.
+  const submittedSignal = /** @type {any} */ (Composer).Submitted
+  if (submittedSignal) {
+    submittedSignal.Connect(() => {
+      if (!stream.active() && whisperState !== "recording") return
+      void (async () => {
+        if (stream.active()) {
+          const before = stream.snapshot()
+          const full = await stream.stop()
+          whisperState = "idle"
+          touch()
+          const tail = full.startsWith(before) ? full.slice(before.length).trim() : ""
+          if (tail) {
+            Composer.SetText(tail)
+            showToast("default", t("pill.title"), t("send.tail"))
+          }
+        } else {
+          await stopLocal()
+        }
+      })()
+    })
+  }
+
   const read = () => {
     if (whisperState === "recording") cancelLocal()
 
@@ -590,11 +693,19 @@ module.exports = plugin.defineWindow((ctx) => {
       )
 
       if (whisperState === "recording") {
+        const streaming = stream.active()
         return {
-          label: t("pill.recording"),
+          label: streaming ? t("pill.listening") : t("pill.recording"),
           icon: "mic",
           tone: "danger",
           title: t("pill.stop"),
+          rows: streaming
+            ? [
+                { id: "send", label: t("pill.send"), icon: "send", tone: "success", run: sendDictation },
+                { id: "keep", label: t("pill.keep"), icon: "mic", run: () => void stopLocal() },
+                { id: "cancel", label: t("pill.cancel"), icon: "stop", tone: "danger", run: cancelLocal },
+              ]
+            : undefined,
         }
       }
 
@@ -759,6 +870,22 @@ module.exports = plugin.defineWindow((ctx) => {
     editable: true,
     enabled: true,
     run: () => toggle(),
+  })
+
+  // While recording, Enter stops the capture, finalizes the transcription and
+  // sends it as one message, like Claude's voice mode. Inactive otherwise, so
+  // normal composer Enter behavior is untouched.
+  ctx.AddCommand({
+    id: "send-dictation",
+    hidden: true,
+    get title() {
+      return t("command.send")
+    },
+    section: "prompt",
+    bind: "enter",
+    editable: true,
+    enabled: () => stream.active() || whisperState === "recording",
+    run: () => sendDictation(),
   })
 
   ctx.AddCommand({

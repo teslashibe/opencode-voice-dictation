@@ -175,8 +175,8 @@ function makeHost(options = {}) {
 
   services.Server = {
     EncodeUri: (text) => encodeURIComponent(text),
-    async RequestAsync(method, path) {
-      calls.rpc.push({ kind: "http", method, path })
+    async RequestAsync(method, path, body) {
+      calls.rpc.push({ kind: "http", method, path, body })
       return {
         ok: true,
         json: {
@@ -251,15 +251,26 @@ function makeHost(options = {}) {
   }
 
   let composerText = options.composerText || ""
+  let ghostText = ""
   services.Composer = {
     Text: () => composerText,
     SetText(value) {
       composerText = value
+      calls.composer.setText = value
     },
     InsertText(value) {
       composerText += value
       calls.composer.inserted = (calls.composer.inserted || "") + value
     },
+    SetGhostText(value) {
+      ghostText = value || ""
+      calls.composer.ghost = ghostText
+    },
+    ClearGhostText() {
+      ghostText = ""
+      calls.composer.ghost = ""
+    },
+    Submitted: makeSignal(),
     Focus() {
       calls.composer.focus = (calls.composer.focus || 0) + 1
     },
@@ -355,6 +366,7 @@ function makeHost(options = {}) {
     Spawn(spec) {
       calls.process.push({ kind: "spawn", ...spec })
       const Output = makeSignal()
+      const OutputBytes = makeSignal()
       const Exited = makeSignal()
       const handle = {
         Id: 42,
@@ -366,6 +378,7 @@ function makeHost(options = {}) {
         Write: () => true,
         WaitAsync: () => Promise.resolve({ code: 0, killed: false, timedOut: false }),
         Output,
+        OutputBytes,
         Exited,
       }
       if (options.onSpawn) options.onSpawn(handle, spec)
@@ -514,7 +527,7 @@ async function main() {
     assertEqual(host.calls.pills.length, 3, "pills")
     assertEqual(host.calls.pills.map((entry) => entry.spec.id).join(","), "dictate,read,terms", "pill registration order")
     assertEqual(host.calls.pills.map((entry) => entry.spec.order).join(","), "0,1,2", "pill order")
-    assertEqual(host.calls.commands.length, 6, "commands")
+    assertEqual(host.calls.commands.length, 7, "commands")
     assert(host.calls.settingsPage && host.calls.settingsPage.spec.id === "voice-dictation", "settings page")
     const commandIds = host.calls.commands.map((entry) => entry.spec.id)
     assert(commandIds.includes("toggle") && commandIds.includes("read") && commandIds.includes("configure"), "command ids")
@@ -740,6 +753,135 @@ async function main() {
     assert(!rows.includes("test"), "no Windows speech test section")
     const dictate = host.calls.pills.find((entry) => entry.spec.id === "dictate").spec
     assertEqual(dictate.show().icon, "mic")
+  })
+
+  const streamingBoot = (extra = {}) =>
+    boot({
+      platform: "macos",
+      rpc: {
+        capabilities: () => ({ platform: "macos", engines: ["nemotron"] }),
+        nemotronStart: async () => "stream-1",
+        nemotronFeed: async () => ({ committed: "hola", tentative: "mundo", isFinal: false }),
+        nemotronStop: async () => ({ text: "hola mundo" }),
+        ...(extra.rpc || {}),
+      },
+      processRun: async () => ({
+        ok: false,
+        code: 1,
+        stdout: "",
+        stderr: "AVFoundation audio devices:\n[0] MacBook Pro Microphone  [uid:BuiltInMicrophoneDevice]\n",
+      }),
+      ...extra,
+    })
+
+  await test("Nemotron streaming on macOS writes live text and ghost text", async () => {
+    let spawned
+    const host = await streamingBoot({ onSpawn: (handle) => (spawned = handle) })
+    const dictate = host.calls.pills.find((entry) => entry.spec.id === "dictate").spec
+    dictate.run()
+    await flush(15)
+    assert(spawned, "ffmpeg spawned")
+    const spawnCall = host.calls.process.find((entry) => entry.kind === "spawn" && entry.program === "ffmpeg")
+    assert(spawnCall.args.includes("avfoundation"), "avfoundation capture")
+    assert(spawnCall.args.includes("f32le"), "float32 PCM output")
+    assertEqual(spawnCall.encoding, "bytes", "binary output encoding")
+    assertEqual(dictate.show().label, "Escuchando…")
+    const rows = dictate.show().rows || []
+    assert(rows.some((row) => row.id === "send"), "send row while streaming")
+
+    spawned.OutputBytes.Fire("stdout", new Uint8Array(240 * 16 * 4))
+    await flush(15)
+    const feed = host.calls.rpc.find((entry) => entry.kind === "rpc" && entry.method === "nemotronFeed")
+    assert(feed, "nemotronFeed called")
+    assertEqual(feed.input.id, "stream-1")
+    assertEqual(host.services.Composer.Text(), "hola", "committed text in composer")
+    assertEqual(host.calls.composer.ghost, "mundo", "tentative ghost text")
+
+    dictate.run()
+    await flush(15)
+    assert(host.calls.rpc.some((entry) => entry.method === "nemotronStop"), "nemotronStop called")
+    assert(spawned.killed, "ffmpeg killed on stop")
+    assertEqual(host.services.Composer.Text(), "hola mundo", "final text in composer")
+    assertEqual(host.calls.composer.ghost, "", "ghost cleared")
+    assertEqual(dictate.show().label, "Dictar")
+  })
+
+  await test("Send stops streaming, finalizes and submits one prompt", async () => {
+    let spawned
+    const host = await streamingBoot({ onSpawn: (handle) => (spawned = handle) })
+    const dictate = host.calls.pills.find((entry) => entry.spec.id === "dictate").spec
+    dictate.run()
+    await flush(15)
+    spawned.OutputBytes.Fire("stdout", new Uint8Array(240 * 16 * 4))
+    await flush(15)
+
+    const send = host.calls.commands.find((entry) => entry.spec.id === "send-dictation").spec
+    assertEqual(typeof send.enabled, "function", "enter keybind is conditional")
+    assertEqual(send.enabled(), true, "enter active while recording")
+    send.run()
+    await flush(20)
+    const post = host.calls.rpc.find((entry) => entry.kind === "http" && entry.method === "POST" && entry.path.includes("/prompt"))
+    assert(post, "prompt submitted")
+    assertEqual(post.path, "/api/session/ses_1/prompt")
+    assertEqual(post.body.text, "hola mundo", "full finalized text sent")
+    assertEqual(host.services.Composer.Text(), "", "composer cleared after send")
+    assert(host.calls.toasts.some((toast) => toast.variant === "success"), "sent toast")
+    assertEqual(send.enabled(), false, "enter inactive when idle")
+  })
+
+  await test("submitting while streaming keeps the finalized tail in the composer", async () => {
+    let spawned
+    const host = await streamingBoot({ onSpawn: (handle) => (spawned = handle) })
+    const dictate = host.calls.pills.find((entry) => entry.spec.id === "dictate").spec
+    dictate.run()
+    await flush(15)
+    spawned.OutputBytes.Fire("stdout", new Uint8Array(240 * 16 * 4))
+    await flush(15)
+    assertEqual(host.services.Composer.Text(), "hola")
+
+    host.services.Composer.Submitted.Fire({ sessionId: "ses_1", mode: "default" })
+    await flush(20)
+    assert(spawned.killed, "recording stopped by submit")
+    assertEqual(host.services.Composer.Text(), "mundo", "tail placed back in composer")
+    assert(host.calls.toasts.some((toast) => String(toast.description || "").includes("Enter")), "tail toast")
+  })
+
+  await test("streaming can be turned off to keep batch transcription", async () => {
+    const host = await streamingBoot()
+    const spec = host.calls.settingsPage.spec
+    let tree = spec.render(view)
+    await flush(10)
+    tree = spec.render(view)
+    const row = findRow(tree, "nemotron-streaming")
+    assert(row, "streaming settings row")
+    row.children[0].props.onChange({ checked: false })
+    await flush(10)
+
+    const dictate = host.calls.pills.find((entry) => entry.spec.id === "dictate").spec
+    dictate.run()
+    await flush(15)
+    assert(host.calls.audio.startCapture.length >= 1, "host capture used in batch mode")
+    assert(!host.calls.process.some((entry) => entry.kind === "spawn" && entry.program === "ffmpeg"), "no ffmpeg in batch mode")
+    dictate.run()
+    await flush(15)
+    assert(host.calls.rpc.some((entry) => entry.method === "nemotronTranscribe"), "batch transcribe")
+  })
+
+  await test("read falls back to the system voice when byte playback fails", async () => {
+    const host = await boot({ playBytes: () => false })
+    const readPill = host.calls.pills.find((entry) => entry.spec.id === "read").spec
+    readPill.run()
+    await flush(20)
+    assert(host.calls.audio.playBytes.length >= 1, "byte playback attempted")
+    assert(host.calls.audio.speak && host.calls.audio.speak.length >= 1, "system voice fallback")
+  })
+
+  await test("read reports an error when both playback paths fail", async () => {
+    const host = await boot({ playBytes: () => false, speak: () => false })
+    const readPill = host.calls.pills.find((entry) => entry.spec.id === "read").spec
+    readPill.run()
+    await flush(20)
+    assert(host.calls.toasts.some((toast) => toast.variant === "error"), "error toast instead of silence")
   })
 
   if (failures > 0) {

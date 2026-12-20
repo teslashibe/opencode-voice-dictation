@@ -2,8 +2,8 @@
 
 id = "voice-dictation"
 name = "Voice dictation"
-version = "0.25.1"
-contract = "1.20"
+version = "0.26.0"
+contract = "1.22"
 description = "Dictate into the prompt and read the last response aloud. Requires OpenCode 2.6.1 or newer; for older versions use plugin 0.24.x."
 homepage = "https://github.com/evious/opencode-voice-dictation#readme"
 license = "MIT"
