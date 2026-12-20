@@ -400,9 +400,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  const cancelLocal = () => {
+  const cancelLocal = (action = "restore") => {
     localGeneration++
-    stream.cancel()
+    stream.cancel(action)
     const handle = recordingHandle
     recordingHandle = undefined
     if (handle) {
@@ -421,7 +421,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   })
 
-  const stopLocal = async (submitted = false) => {
+  const stopLocal = async (action = "keep") => {
     const gen = localGeneration
     if (whisperState === "starting" || targetSessionKey !== currentSessionKey()) {
       cancelLocal()
@@ -431,17 +431,18 @@ module.exports = plugin.defineWindow((ctx) => {
     whisperState = "transcribing"
     touch()
     if (stream.active()) {
-      const ok = await stream.stop(submitted)
+      const result = await stream.stop(action)
       if (gen === localGeneration) {
         whisperState = "idle"
         touch()
       }
-      return ok && gen === localGeneration
+      return gen === localGeneration && result
     }
 
     const handle = recordingHandle
     recordingHandle = undefined
     const mode = localMode()
+    const draft = Composer.Text()
 
     try {
       const bytes = await handle.StopAsync()
@@ -519,8 +520,9 @@ module.exports = plugin.defineWindow((ctx) => {
         return
       }
 
-      const existing = Composer.Text()
+      const existing = action === "send" ? draft : Composer.Text()
       const separator = existing.length > 0 && !/\s$/.test(existing) ? " " : ""
+      if (action === "send") return { draft: existing, text: existing + separator + text }
       Composer.InsertText(separator + text)
       Composer.Focus()
       return true
@@ -557,14 +559,21 @@ module.exports = plugin.defineWindow((ctx) => {
     else startSystem()
   }
 
-  const submitComposer = async () => {
-    const draft = Composer.Text()
-    const text = draft.trim()
+  const submitComposer = async (result) => {
+    const draft = result.draft
+    const text = result.text.trim()
     if (!text) return
     const target = currentSessionKey()
     if (target !== targetSessionKey) return
+    let cleared = false
+    const restore = () => {
+      if (target !== currentSessionKey()) return
+      const current = Composer.Text()
+      if (current === draft || (cleared && !current)) Composer.SetText(result.text)
+    }
     const session = Sessions.Routed()
     if (!session) {
+      restore()
       showToast("default", t("pill.title"), t("send.noSession"))
       Composer.Focus()
       return
@@ -573,15 +582,22 @@ module.exports = plugin.defineWindow((ctx) => {
       const path = `/api/session/${Server.EncodeUri(session.id)}/prompt`
       const delivery = Composer.Delivery && Composer.Delivery()
       const body = delivery === "queue" ? { text, delivery } : { text }
+      // Retire the preview before the network round trip so the native arrow
+      // can't resubmit it while the request is pending.
+      if (draft && Composer.Text() === draft) {
+        Composer.SetText("")
+        cleared = true
+      }
       const res = await Server.RequestAsync("POST", path, body)
       if (target !== currentSessionKey()) return
       if (res && res.ok) {
-        if (Composer.Text() === draft) Composer.SetText("")
         showToast("success", t("pill.title"), t("send.sent"))
       } else {
+        restore()
         showToast("error", t("pill.title"), t("send.error"))
       }
     } catch {
+      restore()
       showToast("error", t("pill.title"), t("send.error"))
     }
   }
@@ -593,7 +609,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const gen = localGeneration
     void (async () => {
       try {
-        if (await stopLocal() && gen === localGeneration) await submitComposer()
+        const result = await stopLocal("send")
+        if (result && gen === localGeneration) await submitComposer(result)
       } finally {
         sending = false
         touch()
@@ -609,8 +626,8 @@ module.exports = plugin.defineWindow((ctx) => {
       const session = Sessions.Routed()
       if (event && event.sessionId && (!session || event.sessionId !== session.id)) return
       if (whisperState === "starting") cancelLocal()
-      else if (whisperState === "recording") void stopLocal(true)
-      else if (sending && whisperState === "transcribing") cancelLocal()
+      else if (whisperState === "recording") void stopLocal("submitted")
+      else if (sending && whisperState === "transcribing") cancelLocal("submitted")
     })
   }
 
@@ -723,7 +740,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ? [
                 { id: "send", label: t("pill.send"), icon: "send", tone: "success", run: sendDictation },
                 { id: "keep", label: t("pill.keep"), icon: "mic", run: () => void stopLocal() },
-                { id: "cancel", label: t("pill.cancel"), icon: "stop", tone: "danger", run: cancelLocal },
+                { id: "cancel", label: t("pill.cancel"), icon: "stop", tone: "danger", run: () => cancelLocal() },
               ]
             : undefined,
         }

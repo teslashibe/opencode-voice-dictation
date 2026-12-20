@@ -976,6 +976,159 @@ async function main() {
     assertEqual(send.show(), null)
   })
 
+  await test("Send uses the finalized words even when Desktop defers composer writes", async () => {
+    let first = true
+    const host = await start({ composerText: "Please", rpc: {
+      nemotronCapturePoll: () => {
+        if (!first) return new Promise(() => {})
+        first = false
+        return { committed: "check this", tentative: "", error: "" }
+      },
+      nemotronStop: () => ({ text: "check this." }),
+    } })
+    const composer = host.services.Composer
+    const pending = []
+    const apply = composer.SetText
+    composer.SetText = value => pending.push(value)
+    pill(host, "send").run()
+    await flush(25)
+    assertEqual(callsOf(host, "POST")[0].body.text, "Please check this.")
+    assertEqual(pending.length, 1)
+    pending.forEach(apply)
+    assertEqual(composer.Text(), "")
+  })
+
+  await test("failed Send restores the final transcript for retry", async () => {
+    const host = await start({ composerText: "draft", request: () => ({ ok: false }) })
+    pill(host, "send").run()
+    await flush(25)
+    assertEqual(host.services.Composer.Text(), "draft hola mundo")
+    assertEqual(callsOf(host, "POST").length, 1)
+  })
+
+  await test("Send in a new draft keeps the complete transcript without creating a session", async () => {
+    const host = await start({ noSession: true, composerText: "draft" })
+    pill(host, "send").run()
+    await flush(25)
+    assertEqual(host.services.Composer.Text(), "draft hola mundo")
+    assertEqual(callsOf(host, "POST").length, 0)
+  })
+
+  await test("Enter defers to the picker, IME and other focused fields", async () => {
+    const host = await start()
+    const send = command(host, "send-dictation")
+    const composer = host.services.Composer
+    for (const [name, value] of [["Picker", "agent"], ["Composing", true], ["Focused", false]]) {
+      const saved = composer[name]
+      composer[name] = () => value
+      assert(!send.enabled(), name)
+      composer[name] = saved
+    }
+    assert(send.enabled())
+    command(host, "cancel").run()
+    assert(!send.enabled())
+  })
+
+  await test("an unsuccessful network request preserves a newer draft", async () => {
+    let fail
+    const host = await start({ request: () => new Promise((_, reject) => { fail = reject }) })
+    pill(host, "send").run()
+    await flush(20)
+    host.services.Composer.SetText("different draft")
+    fail(new Error("offline"))
+    await flush(20)
+    assertEqual(host.services.Composer.Text(), "different draft")
+    assertEqual(callsOf(host, "POST").length, 1)
+    assert(host.calls.toasts.some(toast => toast.variant === "error"))
+  })
+
+  await test("disabling the plugin during capture closes the microphone and ignores later polls", async () => {
+    let answer
+    const host = await start({ composerText: "draft", rpc: {
+      nemotronCapturePoll: () => new Promise(resolve => { answer = resolve }),
+    } })
+    host.disposersSignal.Fire()
+    answer({ committed: "stale", tentative: "ghost", error: "" })
+    await flush(20)
+    assertEqual(callsOf(host, "nemotronCancel").length, 1)
+    assertEqual(host.services.Composer.Text(), "draft")
+    assertEqual(host.calls.composer.ghost, "")
+  })
+
+  await test("native Send clears a stale preview without reinserting punctuation or repeated words", async () => {
+    for (const [preview, text, applied, expected] of [
+      ["hello there", "Hello there.", true, ""],
+      ["hello there", "hello there.", false, ""],
+      ["Hello there.", "hello there", false, ""],
+      ["Hello, there.", "hello there again.", false, "again."],
+      ["hello there", "“Hello there!”", false, ""],
+      ["hello there", "hello there .", false, ""],
+      ["你好，世界", "你好世界。", false, ""],
+      ["hello there", "", false, ""],
+      ["hello there", "hello everyone", false, "hello everyone"],
+      ["version 12", "version 1.2", false, "version 1.2"],
+    ]) {
+      let first = true
+      const host = await start({ rpc: {
+        nemotronCapturePoll: () => {
+          if (!first) return new Promise(() => {})
+          first = false
+          return { committed: preview, tentative: "", error: "" }
+        },
+        nemotronStop: () => ({ text, applied }),
+      } })
+      assertEqual(host.services.Composer.Text(), preview)
+      host.services.Composer.Submitted.Fire({ sessionId: "ses_1" })
+      await flush(25)
+      assertEqual(host.services.Composer.Text(), expected)
+      assertEqual(callsOf(host, "POST").length, 0)
+    }
+  })
+
+  await test("a second native Send during finalization cannot restore the sent prefix or submit twice", async () => {
+    let finish, seen = false
+    const host = await start({ composerText: "Please", rpc: {
+      nemotronCapturePoll: () => {
+        if (seen) return new Promise(() => {})
+        seen = true
+        return { committed: "check this", tentative: "", error: "" }
+      },
+      nemotronStop: () => new Promise(resolve => { finish = resolve }),
+    } })
+    pill(host, "send").run()
+    host.services.Composer.Submitted.Fire({ sessionId: "ses_1" })
+    finish({ text: "check this." })
+    await flush(20)
+    assertEqual(host.services.Composer.Text(), "")
+    assertEqual(callsOf(host, "POST").length, 0)
+  })
+
+  await test("a slow POST leaves no preview for the native Send arrow to resubmit", async () => {
+    let done
+    const host = await start({ composerText: "draft", request: () => new Promise(resolve => { done = resolve }) })
+    pill(host, "send").run()
+    await flush(20)
+    assertEqual(host.services.Composer.Text(), "")
+    command(host, "send-dictation").run()
+    done({ ok: false })
+    await flush(20)
+    assertEqual(host.services.Composer.Text(), "draft hola mundo")
+    assertEqual(callsOf(host, "POST").length, 1)
+  })
+
+  await test("typing after Send cannot add words to the outgoing prompt", async () => {
+    let finish
+    const host = await start({ composerText: "first", rpc: {
+      nemotronStop: () => new Promise(resolve => { finish = resolve }),
+    } })
+    pill(host, "send").run()
+    host.services.Composer.SetText("next thought")
+    finish({ text: "message" })
+    await flush(20)
+    assertEqual(callsOf(host, "POST")[0].body.text, "first message")
+    assertEqual(host.services.Composer.Text(), "next thought")
+  })
+
   await test("native Send pairs the visible draft with the session and never sends a second POST", async () => {
     let first = true
     const host = await start({ composerText: "Check", rpc: {

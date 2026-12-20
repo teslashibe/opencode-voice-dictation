@@ -9,6 +9,20 @@ function joinText(base, text) {
   return /\s$/.test(base) ? base + text : base + " " + text
 }
 
+// A final pass may repunctuate the preview. Don't put the same sentence
+// (or just a period) back in the composer after a native submission.
+function unsentSpeech(preview, final) {
+  if (!preview.trim()) return final
+  const normalize = word => word.toLowerCase().replace(/[。，！？；：“”«»]/g, "").replace(/^["¿¡]+|[.,!?;:…"]+$/g, "")
+  const tokens = text => text.trim().split(/\s+/).filter(word => normalize(word))
+  const sent = tokens(preview)
+  const words = tokens(final)
+  if (sent.every((word, i) => i < words.length && normalize(word) === normalize(words[i]))) {
+    return words.slice(sent.length).join(" ")
+  }
+  return final.startsWith(preview) ? final.slice(preview.length).trim() : final
+}
+
 function createStream(deps) {
   const { audio, rpc, composer, stores, t, changed, toast, appLocale, isCurrent, onFailure } = deps
   const nemotron = stores.nemotron
@@ -61,19 +75,21 @@ function createStream(deps) {
     changed.Fire()
   }
 
-  const cancel = (restore = true) => {
+  const cancel = (action = "restore") => {
     if (state === "idle") return
     if (streamId) void rpc("nemotronCancel", { id: streamId }, location).catch(() => {})
     if (isCurrent()) {
-      if (restore && syncDraft() && committed) composer.SetText(baseText)
+      if (action === "submitted") {
+        if (lastRendered && composer.Text() === lastRendered) composer.SetText("")
+      } else if (action === "restore" && syncDraft() && committed) composer.SetText(baseText)
       composer.ClearGhostText()
     }
     reset()
   }
 
-  const fail = (cause) => {
+  const fail = (cause, action = "keep") => {
     const message = cause instanceof Error ? cause.message : String(cause)
-    cancel(false)
+    cancel(action)
     onFailure()
     toast.Show({ variant: "error", title: t("pill.title"), description: `${t("error.stream")} ${message}` })
   }
@@ -106,7 +122,7 @@ function createStream(deps) {
           const update = await rpc("nemotronCapturePoll", { id }, { ...location, timeout: 10 })
           if (gen !== generation || state !== "listening") break
           if (!isCurrent() || !syncDraft()) {
-            cancel(false)
+            cancel("keep")
             onFailure()
             return
           }
@@ -176,9 +192,10 @@ function createStream(deps) {
     }
   }
 
-  const stop = async (submitted = false) => {
+  const stop = async (action = "keep") => {
+    const submitted = action === "submitted"
     if (state !== "listening" || !streamId || !isCurrent() || (!submitted && !syncDraft())) {
-      cancel(false)
+      cancel("keep")
       return false
     }
     state = "stopping"
@@ -192,30 +209,28 @@ function createStream(deps) {
       if (!isCurrent()) return false
       const text = String(result && result.text || "").trim()
       composer.ClearGhostText()
+      if (submitted) {
+        const draft = composer.Text()
+        const tail = !text || result.applied ? "" : unsentSpeech(committed, text)
+        const next = joinText(draft === lastRendered ? "" : draft, tail)
+        if (next !== draft) composer.SetText(next)
+        if (tail) toast.Show({ variant: "default", title: t("pill.title"), description: t("send.tail") })
+        return false
+      }
       if (!text) {
         toast.Show({ variant: "default", title: t("pill.title"), description: t("nemotron.empty") })
         return false
       }
-      if (submitted) {
-        if (!result.applied) {
-          // Older servers, or an already admitted prompt. Never post a second
-          // message. Recover only the unsent words into the current draft.
-          const tail = text.startsWith(committed) ? text.slice(committed.length).trim() : text
-          if (tail) {
-            const draft = composer.Text()
-            composer.SetText(joinText(draft === lastRendered ? "" : draft, tail))
-            toast.Show({ variant: "default", title: t("pill.title"), description: t("send.tail") })
-          }
-        }
-        return false
-      }
+      // Desktop may apply SetText on the next frame. Send the final result
+      // directly instead of writing it to the editor and reading it back.
+      if (action === "send") return { draft: lastRendered, text: joinText(baseText, text) }
       if (!syncDraft()) return false
       committed = text
       tentative = ""
       render()
       return true
     } catch (cause) {
-      if (gen === generation) fail(cause)
+      if (gen === generation) fail(cause, submitted ? "submitted" : "keep")
       return false
     } finally {
       if (gen === generation) reset()

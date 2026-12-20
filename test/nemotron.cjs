@@ -218,6 +218,47 @@ async function run() {
     engine.dispose()
   })
 
+  await test("a disconnected microphone fails cleanly and the next recording can start", async () => {
+    const engine = new NemotronEngine()
+    engine.ensureWhisperServer = async () => true
+    const input = { language: "en", model: "q5_k_m", device: "0" }
+    const id = await engine.startCapture(input)
+    await assert.rejects(engine.startCapture(input), /already|active/)
+    capture.stderr.emit("data", "device disconnected")
+    capture.emit("close", 1)
+    assert.match(engine.pollCapture(id).error, /disconnected/)
+    await assert.rejects(engine.stop(id), /disconnected/)
+    const next = await engine.startCapture(input)
+    engine.cancel(id)
+    assert(!capture.killed)
+    assert.equal(engine.pollCapture(next).error, "")
+    engine.cancel(next)
+    engine.dispose()
+  })
+
+  await test("silent input and a cancelled final pass cannot produce a prompt", async () => {
+    const engine = new NemotronEngine()
+    engine.ensureWhisperServer = async () => true
+    const input = { language: "en", model: "q5_k_m", device: "0", sessionID: "one" }
+    const id = await engine.startCapture(input)
+    capture.stdout.emit("data", Buffer.alloc(64000))
+    assert.equal((await engine.stop(id)).text, "")
+    const next = await engine.startCapture(input)
+    let finish
+    engine.whisperInfer = () => new Promise(resolve => { finish = resolve })
+    capture.stdout.emit("data", Buffer.alloc(16000, 10))
+    const draft = { text: "typed" }
+    const hook = engine.admitPrompt("one", draft)
+    const result = engine.stop(next, { base: "typed", preview: "" })
+    await new Promise(setImmediate)
+    engine.cancel(next)
+    finish("cancelled")
+    await assert.rejects(result, /cancelled/)
+    await hook
+    assert.equal(draft.text, "typed")
+    engine.dispose()
+  })
+
   for (const first of ["prompt", "submitted"]) {
     await test(`native Send includes the final transcript when ${first} arrives first`, async () => {
       const engine = new NemotronEngine()
