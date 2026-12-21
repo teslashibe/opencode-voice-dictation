@@ -135,12 +135,14 @@ export default Plugin.define({
       terms: optionString("terms", ""),
       projectTerms: {},
       dictation: ["winh", "whispercpp", "nemotron"].includes(
-        optionString("dictation", process.platform === "win32" ? "winh" : "whispercpp"),
+        optionString("dictation", process.platform === "win32" ? "winh" : process.platform === "darwin" ? "nemotron" : "whispercpp"),
       )
-        ? optionString("dictation", process.platform === "win32" ? "winh" : "whispercpp")
+        ? optionString("dictation", process.platform === "win32" ? "winh" : process.platform === "darwin" ? "nemotron" : "whispercpp")
         : process.platform === "win32"
           ? "winh"
-          : "whispercpp",
+          : process.platform === "darwin"
+            ? "nemotron"
+            : "whispercpp",
       micDevice: optionString("micDevice", ""),
       threads: Math.max(0, Math.min(32, Math.round(optionNumber("threads", 0)))),
       nemotronModel: ["q8_0", "q5_k_m", "q4_k_m"].includes(optionString("nemotronModel", "q5_k_m"))
@@ -153,6 +155,7 @@ export default Plugin.define({
 
     const isWin = process.platform === "win32"
     const isLinux = process.platform === "linux"
+    const isMac = process.platform === "darwin"
     const rpc = context.client.rpc(VoiceRpc)
     const configRoot = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
     const cliPath = join(configRoot, "opencode", "cli.json")
@@ -425,7 +428,7 @@ export default Plugin.define({
 
       try {
         const caps = (await rpc.capabilities({})) as { platform: string; engines: string[] }
-        if (!["linux", "win32"].includes(caps.platform) || !caps.engines.includes("nemotron")) {
+        if (!["linux", "win32", "macos", "darwin"].includes(caps.platform) || !caps.engines.includes("nemotron")) {
           toast("El servidor de OpenCode no tiene Nemotron disponible.", "error")
           return false
         }
@@ -610,7 +613,7 @@ export default Plugin.define({
 
     const dictate = async () => {
       if (isWin && settings.dictation === "winh") return dictateWindows()
-      if (isWin || isLinux) return dictateLocal()
+      if (isWin || isLinux || isMac) return dictateLocal()
       toast("El dictado de la TUI solo está disponible en Windows y Linux.", "warning")
     }
 
@@ -783,7 +786,7 @@ export default Plugin.define({
         })
 
         const localDictation = isWin ? settings.dictation !== "winh" : true
-        const nemotronDictation = isWin || isLinux ? settings.dictation === "nemotron" : false
+        const nemotronDictation = isWin || isLinux || isMac ? settings.dictation === "nemotron" : false
 
         if (localDictation) {
           if (nemotronDictation) {

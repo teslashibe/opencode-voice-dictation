@@ -108,4 +108,13 @@ test("package exports the TUI part", () => {
   if (!existsSync(join(root, "src", "tui.ts"))) throw new Error("src/tui.ts missing")
 })
 
+test("escapeEdgeSsml escapes XML special characters and control bytes", () => {
+  const { escapeEdgeSsml } = loadTs(join(__dirname, "..", "src", "edge.ts"))
+  equal(
+    escapeEdgeSsml("Track 1 & Track 2 (<35s drop, >60s, \"quote\", 'apos')\x00"),
+    "Track 1 &amp; Track 2 (&lt;35s drop, &gt;60s, &quot;quote&quot;, &apos;apos&apos;) ",
+    "escaped",
+  )
+})
+
 if (failures > 0) process.exit(1)

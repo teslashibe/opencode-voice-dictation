@@ -103,30 +103,49 @@ function startPlayer(candidate: PlayerCandidate, file: string): Promise<LinuxPla
  * optional fallbacks. SIGSTOP/SIGCONT give pause/resume without extra IPC.
  */
 export async function playMp3Base64(base64: string): Promise<LinuxPlayback> {
-  if (process.platform !== "linux") {
+  if (process.platform !== "linux" && process.platform !== "darwin") {
     return { stop() {}, done: Promise.resolve(false) }
   }
 
   const file = join(workDir(), `speech-${randomUUID()}.mp3`)
   writeFileSync(file, Buffer.from(base64, "base64"))
 
-  const candidates: PlayerCandidate[] = [
-    {
-      label: "ffplay",
-      command: "ffplay",
-      args: ["-nodisp", "-autoexit", "-loglevel", "quiet", file],
-    },
-    {
-      label: "mpv",
-      command: "mpv",
-      args: ["--no-video", "--really-quiet", "--no-terminal", file],
-    },
-    {
-      label: "cvlc",
-      command: "cvlc",
-      args: ["--play-and-exit", "--intf", "dummy", file],
-    },
-  ]
+  const candidates: PlayerCandidate[] =
+    process.platform === "darwin"
+      ? [
+          {
+            label: "afplay",
+            command: "/usr/bin/afplay",
+            args: [file],
+          },
+          {
+            label: "ffplay",
+            command: "ffplay",
+            args: ["-nodisp", "-autoexit", "-loglevel", "quiet", file],
+          },
+          {
+            label: "mpv",
+            command: "mpv",
+            args: ["--no-video", "--really-quiet", "--no-terminal", file],
+          },
+        ]
+      : [
+          {
+            label: "ffplay",
+            command: "ffplay",
+            args: ["-nodisp", "-autoexit", "-loglevel", "quiet", file],
+          },
+          {
+            label: "mpv",
+            command: "mpv",
+            args: ["--no-video", "--really-quiet", "--no-terminal", file],
+          },
+          {
+            label: "cvlc",
+            command: "cvlc",
+            args: ["--play-and-exit", "--intf", "dummy", file],
+          },
+        ]
 
   for (const candidate of candidates) {
     const playback = await startPlayer(candidate, file)
@@ -215,20 +234,42 @@ function startEspeak(
   return child
 }
 
+function startMacSay(
+  text: string,
+  rate: number,
+  finish: (ok: boolean) => void,
+): ChildProcess | undefined {
+  const wpm = Math.max(90, Math.min(450, Math.round(180 * rate)))
+  let child: ChildProcess
+
+  try {
+    child = spawn("/usr/bin/say", ["-r", String(wpm), "--", text], {
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    })
+  } catch {
+    return undefined
+  }
+
+  child.once("error", () => finish(false))
+  child.once("close", (code) => finish(code === 0))
+  return child
+}
+
 /**
- * Spoken fallback when Edge is unavailable. Uses speech-dispatcher (spd-say)
- * first, then espeak-ng. spd-say has native pause/resume; espeak-ng uses
- * SIGSTOP/SIGCONT.
+ * Spoken fallback when Edge is unavailable. On macOS uses `/usr/bin/say`.
+ * On Linux uses speech-dispatcher (spd-say) first, then espeak-ng. spd-say
+ * has native pause/resume; say and espeak-ng use SIGSTOP/SIGCONT.
  */
 export function speakLinux(text: string, rate: number, onDone: (ok: boolean) => void): LinuxSpeakHandle {
-  if (process.platform !== "linux") {
+  if (process.platform !== "linux" && process.platform !== "darwin") {
     setImmediate(() => onDone(false))
     return { stop() {} }
   }
 
   let settled = false
   let child: ChildProcess | undefined
-  let backend: "spd-say" | "espeak-ng" | undefined
+  let backend: "spd-say" | "espeak-ng" | "say" | undefined
 
   const finish = (ok: boolean) => {
     if (settled) return
@@ -237,6 +278,21 @@ export function speakLinux(text: string, rate: number, onDone: (ok: boolean) => 
   }
 
   void (async () => {
+    if (process.platform === "darwin") {
+      const mac = startMacSay(text, rate, finish)
+      if (mac) {
+        if (settled) {
+          mac.kill("SIGKILL")
+          return
+        }
+        backend = "say"
+        child = mac
+        return
+      }
+      finish(false)
+      return
+    }
+
     const spd = await startSpdSay(text, rate, finish)
     if (spd.result === "done" || spd.result === "started") {
       if (settled) {

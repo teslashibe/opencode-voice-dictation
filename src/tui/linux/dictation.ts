@@ -41,6 +41,26 @@ function clampSeconds(value: number): number {
 function candidates(file: string, maxSeconds: number): Candidate[] {
   const ffmpegOutput = ["-t", String(maxSeconds), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", file]
 
+  if (process.platform === "darwin") {
+    return [
+      {
+        label: "ffmpeg AVFoundation (/opt/homebrew/bin/ffmpeg)",
+        command: "/opt/homebrew/bin/ffmpeg",
+        args: ["-y", "-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", ":default", ...ffmpegOutput],
+      },
+      {
+        label: "ffmpeg AVFoundation (/usr/local/bin/ffmpeg)",
+        command: "/usr/local/bin/ffmpeg",
+        args: ["-y", "-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", ":default", ...ffmpegOutput],
+      },
+      {
+        label: "ffmpeg AVFoundation",
+        command: "ffmpeg",
+        args: ["-y", "-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", ":default", ...ffmpegOutput],
+      },
+    ]
+  }
+
   return [
     {
       label: "ffmpeg PulseAudio",

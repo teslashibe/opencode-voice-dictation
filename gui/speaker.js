@@ -150,34 +150,34 @@ function createSpeaker(deps) {
       }
 
       let encoded = cached[index]
+      let ok = false
       if (!encoded) {
         try {
           encoded = await rpc("edgeSpeak", { text: blocks[index] || "", voice: selected, rate })
-          cached[index] = encoded
-        } catch {
-          if (gen === generation) {
-            pausedFlag = false
-            speakingFlag = false
-            changed.Fire()
-            toast.Show({ variant: "error", title: t("read.title"), description: t("error.edge") })
+          if (typeof encoded === "string" && encoded.length > 0) {
+            cached[index] = encoded
+          } else {
+            encoded = ""
           }
-          return
+        } catch {
+          encoded = ""
         }
       }
 
       if (gen !== generation) return
 
-      let ok = false
-      try {
-        ok = await audio.PlayBytesAsync(decode(encoded), "audio/mpeg")
-      } catch {
-        ok = false
+      if (encoded) {
+        try {
+          ok = await audio.PlayBytesAsync(decode(encoded), "audio/mpeg")
+        } catch {
+          ok = false
+        }
       }
 
       if (gen !== generation) return
       if (!ok) {
-        // Some hosts fail MP3 byte playback silently; fall back to the OS
-        // voice so Read still speaks instead of dying without a sound.
+        // When Edge synthesis fails (e.g. offline) or the host fails MP3 byte
+        // playback, fall back to the OS voice so Read still speaks.
         try {
           ok = await audio.SpeakAsync(blocks[index] || "", { rate })
         } catch {
@@ -188,7 +188,7 @@ function createSpeaker(deps) {
           pausedFlag = false
           speakingFlag = false
           changed.Fire()
-          toast.Show({ variant: "error", title: t("read.title"), description: t("read.error") })
+          toast.Show({ variant: "error", title: t("read.title"), description: encoded ? t("read.error") : t("error.edge") })
           return
         }
       }

@@ -1248,6 +1248,20 @@ async function main() {
     assert(host.calls.audio.speak && host.calls.audio.speak.length >= 1, "system voice fallback")
   })
 
+  await test("read falls back to the system voice when edgeSpeak RPC fails", async () => {
+    const host = await boot({
+      rpc: {
+        edgeSpeak: () => {
+          throw new Error("edge offline")
+        },
+      },
+    })
+    const readPill = host.calls.pills.find((entry) => entry.spec.id === "read").spec
+    readPill.run()
+    await flush(20)
+    assert(host.calls.audio.speak && host.calls.audio.speak.length >= 1, "system voice fallback after RPC failure")
+  })
+
   await test("read reports an error when both playback paths fail", async () => {
     const host = await boot({ playBytes: () => false, speak: () => false })
     const readPill = host.calls.pills.find((entry) => entry.spec.id === "read").spec

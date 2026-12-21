@@ -52,7 +52,17 @@ export async function listEdgeVoices(): Promise<EdgeVoiceInfo[]> {
   }
 }
 
-export async function synthesizeEdge(input: {
+export function escapeEdgeSsml(text: string): string {
+  return text
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;")
+}
+
+async function synthesizeEdgeOnce(input: {
   text: string
   voice: string
   rate: number
@@ -63,7 +73,7 @@ export async function synthesizeEdge(input: {
   try {
     await tts.setMetadata(input.voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
 
-    const { audioStream } = tts.toStream(input.text, { rate: input.rate })
+    const { audioStream } = tts.toStream(escapeEdgeSsml(input.text), { rate: input.rate })
     const chunks: Buffer[] = []
 
     return await new Promise<string>((resolve, reject) => {
@@ -73,5 +83,17 @@ export async function synthesizeEdge(input: {
     })
   } finally {
     tts.close()
+  }
+}
+
+export async function synthesizeEdge(input: {
+  text: string
+  voice: string
+  rate: number
+}): Promise<string> {
+  try {
+    return await synthesizeEdgeOnce(input)
+  } catch {
+    return await synthesizeEdgeOnce(input)
   }
 }

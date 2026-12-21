@@ -243,8 +243,32 @@ export async function insertIntoPrompt(
     return { ok: true, method: "clipboard", message: "Texto copiado. Pégalo con Ctrl+Shift+V." }
   }
 
+  if (process.platform === "darwin") {
+    const copied = await run("/usr/bin/pbcopy", [], text)
+    if (copied.code !== 0) {
+      return none("No pude copiar el texto al portapapeles de macOS.")
+    }
+
+    if (mode === "clipboard") {
+      return { ok: true, method: "clipboard", message: "Texto copiado. Pégalo con Cmd+V." }
+    }
+
+    const pasted = await run("/usr/bin/osascript", [
+      "-e",
+      'tell application "System Events" to keystroke "v" using command down',
+    ])
+    if (pasted.code === 0) {
+      return {
+        ok: true,
+        method: "clipboard",
+        message: "Si no aparece en el prompt, pégalo con Cmd+V.",
+      }
+    }
+    return { ok: true, method: "clipboard", message: "Texto copiado. Pégalo con Cmd+V." }
+  }
+
   if (process.platform !== "linux") {
-    return none("La inserción automática solo está implementada en Windows, Linux y WSL.")
+    return none("La inserción automática solo está implementada en Windows, macOS, Linux y WSL.")
   }
 
   if (isWsl()) {
