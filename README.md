@@ -5,7 +5,7 @@
 <h1 align="center">Voice dictation for OpenCode</h1>
 
 <p align="center">
-  <strong>Dictate the prompt. Hear the answer. Never leave the editor.</strong><br>
+  <strong>Dictate prompts and hear replies in the editor</strong><br>
   Windows · Linux · macOS · 99 dictation languages · local-first
 </p>
 
@@ -20,15 +20,17 @@
   <img src="https://raw.githubusercontent.com/evious/opencode-voice-dictation/main/images/readme-hero.png" alt="Dictate and Read pills above the OpenCode composer" width="100%">
 </p>
 
+**[Fork v0.26.0](FORK.md)** adds live previews and Send while recording on macOS
+and Linux Desktop. For attachments, use Desktop's native Send arrow. The npm
+package and badges above refer to the [upstream project](https://github.com/evious/opencode-voice-dictation).
+
 An [OpenCode](https://opencode.ai) V2 plugin that adds voice to the desktop app
 and the TUI. Dictate with Win+H, `System.Speech`, whisper.cpp, WhisperX or
 Nemotron; read the last response with Edge neural voices or the system voices.
 Audio stays local except for the optional Edge voice.
 
-> **Version requirement:** the Desktop GUI part uses OpenCode's Psychoscript
-> `plugin.toml` format and requires **OpenCode 2.6.1 or newer** (recommended:
-> keep OpenCode on the current version). On OpenCode 2.5.x or older use the
-> previous plugin line `0.24.x`. See [Compatibility](#compatibility).
+> **Desktop:** This fork requires GUI contract 1.22 and was tested on OpenCode
+> 2.6.6. See [Compatibility](#compatibility).
 
 - **Dictation**: click the pill and Windows 11 voice typing (Win+H) opens,
   writing into the prompt with its neural engine. You can also use the offline
@@ -42,10 +44,8 @@ Audio stays local except for the optional Edge voice.
   internet. whisper.cpp runs on the CPU on Windows and Linux without WSL or
   Python. See [the guide](https://github.com/evious/opencode-voice-dictation/blob/main/docs/whispercpp.md).
 - **Nemotron Streaming (local)**: GPU/CPU local transcription. Downloads a GGUF
-  model once; audio stays local. The TUI and this Psychoscript Desktop GUI
-  transcribe the recording on stop (batch); the server still supports the
-  streaming RPCs for older clients. See
-  [the guide](https://github.com/evious/opencode-voice-dictation/blob/main/docs/nemotron.md).
+  model once; audio stays local. macOS and Linux Desktop show live text by
+  default. Windows and the TUI transcribe on stop. See [the guide](docs/nemotron.md).
 - **No clipboard on Desktop**: read-aloud uses `composer.insert()` at the cursor
   position, without stealing focus or simulating `Ctrl+V`. The Linux TUI can use
   the clipboard to insert dictation when there is no prompt API.
@@ -93,7 +93,7 @@ Audio stays local except for the optional Edge voice.
 - **Custom vocabulary** (global and per project) is available for whisper.cpp
   and WhisperX. Edit it from the **Terms** pill on Desktop, or from
   `/ajustes-voz` (`/voice-settings`) in the TUI. Nemotron is tuned for local
-  GPU/CPU transcription (batch on stop in the current Desktop/TUI) and does not
+  GPU/CPU transcription and does not
   use the glossary yet.
 
 - **The 99 languages apply to dictation.** Read-aloud is a separate catalog:
@@ -107,29 +107,19 @@ Audio stays local except for the optional Edge voice.
 
 ## Quick install
 
-Requires **OpenCode 2.6.1+** (use the current OpenCode release). On OpenCode
-2.5.x or older install `opencode-voice-dictation@0.24.5` instead.
+Install this fork from GitHub. If you already have a local checkout configured,
+update it in place so Desktop loads only one copy.
 
 ```bash
-opencode plugin add opencode-voice-dictation@latest
+opencode plugin add 'github:teslashibe/opencode-voice-dictation#v0.26.0'
 ```
 
 Approve the plugin in OpenCode Desktop (or **Settings → Extensions → Plugins →
 Reload**) and open the TUI again. The plugin is registered in the global
 `opencode.json(c)` of the environment where you run the command.
 
-Update:
-
-```bash
-opencode plugin update opencode-voice-dictation
-```
-
-You can also install it directly from the repository (the Psychoscript GUI
-files under `gui/` are committed):
-
-```bash
-opencode plugin add github:evious/opencode-voice-dictation
-```
+For live previews, select **Nemotron Streaming (local)** and enable **Live
+transcription**. See [the fork guide](FORK.md) for optional Whisper acceleration.
 
 ### After installing: first run
 
@@ -142,7 +132,7 @@ plugin can download the engine, model, and ffmpeg from its own settings.
 | **Linux Desktop** | `whisper.cpp` is the default engine. Open **Settings → Voice dictation**, press **Install ffmpeg** if needed, choose a model, press **Download engine**, then **Check**. |
 | **Windows TUI** | Open `/ajustes-voz` → **Motor de dictado** → `whisper.cpp`. Install ffmpeg, choose the microphone, and press **Install whisper.cpp**. Win+H remains the zero-setup option. |
 | **Linux TUI** | Open `/ajustes-voz` and check/install whisper.cpp and ffmpeg. The first `/dictado` also offers to download what is missing. |
-| **Nemotron (Desktop/TUI)** | Settings → Voice dictation → `Nemotron Streaming (local)` → **Download engine**. Desktop and TUI transcribe the recording on stop (batch). |
+| **Nemotron (Desktop/TUI)** | Settings → Voice dictation → `Nemotron Streaming (local)` → **Download engine**. Use **Live transcription** on macOS or Linux Desktop for previews. |
 | **macOS Desktop** | Install `ffmpeg` with `brew install ffmpeg`, grant microphone access, choose `Nemotron Streaming (local)`, and download the model. Apple Silicon uses Metal; Intel uses CPU. |
 
 **Desktop downloads only when you press the button.** The TUI offers a download
@@ -297,14 +287,15 @@ Full guide: [`docs/tui.md`](https://github.com/evious/opencode-voice-dictation/b
 
 ## Compatibility
 
-The Desktop GUI is a Psychoscript plugin (`gui/plugin.toml`, contract `1.20`,
+The Desktop GUI is a Psychoscript plugin (`gui/plugin.toml`, contract `1.22`,
 CommonJS source loaded directly by OpenCode Desktop; no `.cjs` bundle). It was
-tested with OpenCode **2.6.1**. The GUI plugin API is experimental
+tested with OpenCode **2.6.6**. The GUI plugin API is experimental
 (`gui-experimental`) and may change between OpenCode versions.
 
 | Plugin version | OpenCode version | Desktop GUI format |
 |---|---|---|
-| `0.25.x` (current) | **2.6.1+** (recommended: current OpenCode) | Psychoscript `gui/plugin.toml` + CommonJS `.js` |
+| `0.26.0` (this fork) | **2.6.6** tested | Psychoscript contract `1.22` |
+| `0.25.x` (upstream) | **2.6.1+** | Psychoscript `gui/plugin.toml` + CommonJS `.js` |
 | `0.24.x` (legacy) | 2.5.x or older | Electron bundle `dist/gui-experimental.cjs` |
 
 Prefer keeping OpenCode on its current version and updating the plugin. If you
@@ -343,10 +334,9 @@ focuses the composer, the host `Process` service sends `Win+H` with
 `keybd_event`, and Windows writes directly into the field. The plugin does not
 transcribe or touch the text.
 
-On Linux and macOS the flow is different: the window captures audio through the
-host `Audio` service (16 kHz WAV on stop), sends it over RPC, and the server
-passes it to `ffmpeg` and to a local `whisper-server` that keeps the model
-loaded.
+On Linux and macOS, live mode runs ffmpeg on the local OpenCode server.
+The window polls for previews. Batch mode uses the host `Audio` service to
+capture a 16 kHz WAV and sends it to the selected engine on stop.
 
 ## Requirements
 
@@ -601,7 +591,7 @@ that password.
 | The pills and Settings → Voice dictation disappeared after updating OpenCode | OpenCode 2.6+ no longer loads legacy Electron `.cjs` GUI bundles (`legacy Electron .cjs GUI bundle is no longer supported; migrate to Psychoscript plugin.toml` in `~/.local/share/opencode/log/opencode.log`). Update the plugin to 0.25+ and use OpenCode 2.6.1+; on OpenCode 2.5.x or older keep plugin `0.24.5`. |
 | The plugin does not appear in Settings → Extensions → Plugins | Check the global `opencode.json(c)` path and press **Reload**; restart OpenCode Desktop if it cached the old `package.json` export. |
 | The plugin is listed but did nothing | Accept the one-time enable prompt listing its capabilities (`process`, `microphone`, `server-write`), or turn its switch on in Settings → Extensions → Plugins. |
-| Nemotron no longer shows partial text while speaking on Desktop | The Psychoscript host capture returns audio on stop, so Desktop transcribes in batch like the TUI. |
+| Nemotron shows no preview | On macOS or Linux Desktop, check **Live transcription**, ffmpeg and microphone permissions. Windows and the TUI transcribe on stop. |
 | My old Desktop settings/terms reset after updating | The GUI store backend changed from the Electron bridge to the Psychoscript host store; choose engine, microphone and terms again in Settings → Voice dictation. |
 | Nothing is transcribed | Raise the microphone input level and, with `System.Speech`, lower the minimum confidence to 0.2. |
 | “The system has no voices installed for read-aloud” | Install a system voice, or use Edge (online). The plugin tries Chromium voices and falls back to SAPI on Windows. |
@@ -632,10 +622,8 @@ most important ones.
   between OpenCode versions. Version 0.25+ targets the Psychoscript
   `plugin.toml` contract (OpenCode 2.6.1+); older OpenCode (≤ 2.5.x) needs the
   `0.24.x` plugin line.
-- The Psychoscript GUI half has no DOM: microphone capture returns the recording
-  when it stops, so Desktop transcribes whisper.cpp/WhisperX/Nemotron in batch
-  (no live partial text while speaking) and read-aloud uses the host `Audio`
-  service instead of browser `speechSynthesis`.
+- Desktop's host `Audio` service returns a recording on stop. Live previews
+  require the local ffmpeg capture path described in [the fork guide](FORK.md).
 - `System.Speech` does not add punctuation or capitalization automatically, and
   its accuracy is lower than Whisper or Windows 11 native dictation.
 - **Local WhisperX** requires WSL2, Python, CUDA, and an NVIDIA GPU. It is not

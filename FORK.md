@@ -1,6 +1,12 @@
 # Voice dictation for OpenCode Desktop
 
-This fork builds on upstream 0.25.1. The changes are on `live-streaming-dictation`.
+Version 0.26.0 builds on [upstream 0.25.1](https://github.com/evious/opencode-voice-dictation/releases/tag/v0.25.1). Use OpenCode Desktop 2.6.6 with GUI contract 1.22.
+
+```sh
+opencode plugin add 'github:teslashibe/opencode-voice-dictation#v0.26.0'
+```
+
+Enable only one copy of the plugin. If you already use a local checkout, update that checkout and reload it in Desktop.
 
 ## Dictate a message
 
@@ -10,7 +16,9 @@ Choose **Dictate** or press **Cmd+Shift+M** on macOS. Wait for **Listening** bef
 - **Keep text** stops recording and leaves the transcript ready to edit.
 - **Cancel** removes the plugin's preview. If you edit the dictated words yourself, the plugin stops updating them to preserve your changes.
 
-Use Desktop's native Send arrow for messages with attachments. The plugin's own Send button submits text only. On a local server, the `prompt` hook pairs Desktop's `Composer.Submitted` notification with the exact session and draft. When they match within 750 ms, the hook replaces the preview with the final transcript before OpenCode saves the message. If the match fails, the plugin puts the remaining words or revised transcript back in the composer for review.
+Use Desktop's native Send arrow for messages with attachments. The plugin's own Send button submits text only. If the request fails, the plugin restores the transcript when the composer is still empty or shows the original preview. A newer draft takes priority.
+
+On a local server, the `prompt` hook pairs Desktop's `Composer.Submitted` notification with the exact session and draft. When they match within 750 ms, the hook replaces the preview with the final transcript before OpenCode saves the message. If the match fails, the plugin leaves any extra words in the composer. Changes to capitalization or sentence punctuation alone leave it empty. If the recognizer rewrites earlier words, review the revised transcript before sending anything else.
 
 ## Live transcription on macOS and Linux
 

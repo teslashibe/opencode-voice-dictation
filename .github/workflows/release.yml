@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   publish:
+    # Fork releases are published on GitHub separately.
+    if: github.repository == 'evious/opencode-voice-dictation'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
