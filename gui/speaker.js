@@ -85,7 +85,9 @@ function createSpeaker(deps) {
   }
 
   const cancel = () => {
+    // Invalidate pending message and voice lookups even before playback begins.
     generation++
+    if (!speakingFlag) return
     try {
       audio.StopSpeaking()
     } catch {}
@@ -174,10 +176,21 @@ function createSpeaker(deps) {
 
       if (gen !== generation) return
       if (!ok) {
-        pausedFlag = false
-        speakingFlag = false
-        changed.Fire()
-        return
+        // Some hosts fail MP3 byte playback silently; fall back to the OS
+        // voice so Read still speaks instead of dying without a sound.
+        try {
+          ok = await audio.SpeakAsync(blocks[index] || "", { rate })
+        } catch {
+          ok = false
+        }
+        if (gen !== generation) return
+        if (!ok) {
+          pausedFlag = false
+          speakingFlag = false
+          changed.Fire()
+          toast.Show({ variant: "error", title: t("read.title"), description: t("read.error") })
+          return
+        }
       }
 
       return play(index + 1)
@@ -243,7 +256,9 @@ function createSpeaker(deps) {
     if (!cleaned) return false
 
     cancel()
-    await refreshVoices()
+    const gen = generation
+    if (backendName !== engine() || voicesList.length === 0) await refreshVoices()
+    if (gen !== generation) return undefined
 
     if (engine() === "edge") return speakEdge(cleaned)
     return speakSystem(cleaned)
@@ -309,6 +324,14 @@ function createSpeaker(deps) {
     return started
   }
 
+  const readLast = async () => {
+    const gen = ++generation
+    const text = await lastAssistantText()
+    if (gen !== generation) return undefined
+    if (!text.trim()) return false
+    return speak(text)
+  }
+
   return {
     speaking: () => speakingFlag,
     paused: () => pausedFlag,
@@ -321,8 +344,7 @@ function createSpeaker(deps) {
     voices: () => voicesList,
     refreshVoices,
     applyVoiceLanguage,
-    lastAssistantText,
-    speak,
+    readLast,
     cancel,
     pause,
     resume,

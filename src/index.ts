@@ -13,6 +13,7 @@ import {
   nemotronInstallProgress,
 } from "./nemotron/server.js"
 import { VoiceRpc } from "./rpc.js"
+import type { SubmittedDraft } from "./nemotron/submission.js"
 import { WhisperEngine } from "./whisper/server.js"
 import {
   cancelWhisperCppInstall,
@@ -37,6 +38,8 @@ export default Plugin.define({
     const whisper = new WhisperEngine()
     const whisperCpp = new WhisperCppEngine()
     const nemotron = new NemotronEngine()
+    void nemotron.warmup()
+    await ctx.session.hook("prompt", ({ sessionID, prompt }) => nemotron.admitPrompt(sessionID, prompt))
     const uiLocaleKey = "ui-locale"
 
     const readUiLocale = async () => {
@@ -67,11 +70,21 @@ export default Plugin.define({
         ({ id: await nemotron.start(input as { language: string; model: string }) }),
       nemotronFeed: async (input) =>
         nemotron.feed((input as { id: string; pcm: string }).id, (input as { id: string; pcm: string }).pcm),
-      nemotronStop: async (input) => nemotron.stop((input as { id: string }).id),
+      nemotronStop: async (input) => {
+        const { id, submitted } = input as { id: string; submitted?: SubmittedDraft }
+        return nemotron.stop(id, submitted)
+      },
       nemotronCancel: async (input) => {
         nemotron.cancel((input as { id: string }).id)
         return { ok: true }
       },
+      nemotronCaptureStart: async (input) => ({
+        id: await nemotron.startCapture(
+          input as { language: string; model: string; chunkMs?: number; device?: string; sessionID?: string },
+        ),
+      }),
+      nemotronCapturePoll: async (input) =>
+        nemotron.pollCapture((input as { id: string }).id),
       capabilities: async () => ({
         platform: process.platform === "darwin" ? "macos" : process.platform,
         engines:

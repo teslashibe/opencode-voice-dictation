@@ -327,6 +327,12 @@ export const VoiceRpc = {
         type: "object",
         properties: {
           id: { type: "string" },
+          submitted: {
+            type: "object",
+            properties: { base: { type: "string" }, preview: { type: "string" } },
+            required: ["base", "preview"],
+            additionalProperties: false,
+          },
         },
         required: ["id"],
         additionalProperties: false,
@@ -335,6 +341,7 @@ export const VoiceRpc = {
         type: "object",
         properties: {
           text: { type: "string" },
+          applied: { type: "boolean" },
         },
         required: ["text"],
         additionalProperties: false,
@@ -355,6 +362,48 @@ export const VoiceRpc = {
           ok: { type: "boolean" },
         },
         required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    nemotronCaptureStart: {
+      input: {
+        type: "object",
+        properties: {
+          language: { type: "string" },
+          model: { type: "string" },
+          chunkMs: { type: "number" },
+          device: { type: "string" },
+          sessionID: { type: "string" },
+        },
+        required: ["language", "model"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
+    nemotronCapturePoll: {
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          committed: { type: "string" },
+          tentative: { type: "string" },
+          error: { type: "string" },
+        },
+        required: ["committed", "tentative", "error"],
         additionalProperties: false,
       },
     },

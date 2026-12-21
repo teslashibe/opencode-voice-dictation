@@ -26,13 +26,11 @@ Indonesian is not one of the 32 locales. For Indonesian dictation, use
 whisper.cpp or WhisperX.
 
 > Custom vocabulary is not used by Nemotron yet. The glossary is applied to
-> whisper.cpp and WhisperX only. The current Psychoscript Desktop GUI and the
-> TUI transcribe in batch when you stop; the server keeps the streaming RPCs for
-> older clients.
+> whisper.cpp and WhisperX only.
 
 ## Requirements
 
-- **OpenCode Desktop 2.6.1+** on Windows, Linux or macOS (plugin `0.24.x` for OpenCode 2.5.x or older).
+- **OpenCode Desktop** with GUI contract 1.22 (tested with 2.6.6).
 - **ffmpeg**. The plugin can install it with `winget` on Windows,
   `pkexec`/`apt-get` on Linux, or Homebrew on macOS.
 - **Windows**: Microsoft Visual C++ 2015–2022 Redistributable (x64), version
@@ -61,19 +59,15 @@ Linux:   ~/.local/share/opencode-voice-dictation/nemotron/
 macOS:   ~/Library/Application Support/opencode-voice-dictation/nemotron/
 ```
 
-## Desktop: batch transcription on stop
+## Desktop: live previews and batch mode
 
-OpenCode Desktop **2.6.1+** loads the Psychoscript GUI (`gui/plugin.toml`). That
-host captures microphone audio through its supervised `Audio` service, which
-returns the recording (16 kHz mono WAV) when you stop. With Nemotron selected,
-the Desktop plugin sends that audio to the server's `nemotronTranscribe` RPC and
-inserts the text when it finishes, just like whisper.cpp and WhisperX.
+On macOS and Linux, **Live transcription** starts ffmpeg on the local server.
+Nemotron processes 240 ms chunks by default. On macOS the plugin uses
+Whisper large-v3-turbo when the [optional local files](../FORK.md) are available.
+Press **Send** to finish the recording and send the text, or **Keep text** to edit it.
 
-Live partial text while speaking is not available with the Psychoscript capture
-API, so the old streaming path (`nemotronStart`/`nemotronFeed`/`nemotronStop`)
-is no longer used by the Desktop GUI; the server still exposes it for older
-clients on plugin `0.24.x`. The `chunkMs` selector remains in Settings for
-compatibility but does not change the batch result.
+On Windows, or with live transcription off, Desktop records a 16 kHz mono WAV
+through its `Audio` service. It calls `nemotronTranscribe` once when you stop.
 
 ## TUI
 

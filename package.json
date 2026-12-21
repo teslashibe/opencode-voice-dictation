@@ -1,13 +1,13 @@
 {
   "name": "opencode-voice-dictation",
-  "version": "0.25.1",
-  "description": "Offline voice dictation and read-aloud for OpenCode Desktop (2.6.1+, Windows, Linux, macOS) and TUI",
+  "version": "0.26.0",
+  "description": "Live voice dictation and read-aloud for OpenCode Desktop and TUI",
   "license": "MIT",
   "author": "Fran Carlos <francarlos803@gmail.com>",
-  "homepage": "https://github.com/evious/opencode-voice-dictation#readme",
+  "homepage": "https://github.com/teslashibe/opencode-voice-dictation#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/evious/opencode-voice-dictation.git"
+    "url": "git+https://github.com/teslashibe/opencode-voice-dictation.git"
   },
   "bugs": {
     "url": "https://github.com/evious/opencode-voice-dictation/issues"
@@ -36,6 +36,7 @@
   "files": [
     "src",
     "gui",
+    "FORK.md",
     "README.md",
     "LICENSE",
     "docs"
