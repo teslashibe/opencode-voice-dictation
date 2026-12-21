@@ -12,7 +12,7 @@ const modelDir =
   process.platform === "darwin"
     ? join(home, "Library", "Application Support", "opencode-voice-dictation", "nemotron")
     : join(home, ".local", "share", "opencode-voice-dictation", "nemotron")
-const modelFile = join(modelDir, "nemotron-3.5-asr-streaming-0.6b-Q5_K_M.gguf")
+const modelFile = join(modelDir, "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf")
 
 mkdirSync(modelDir, { recursive: true })
 writeFileSync(modelFile, "fake model")
@@ -118,20 +118,21 @@ async function test(name, fn) {
 async function run() {
   await test("Nemotron status finds the installed GGUF", async () => {
     const engine = new NemotronEngine()
-    const status = await engine.status("q5_k_m")
+    const status = await engine.status("q8_0")
     if (!status.installed) throw new Error("model not installed")
     if (!status.runtime) throw new Error("runtime not available")
-    if (!status.model.endsWith("Q5_K_M.gguf")) throw new Error(status.model)
+    if (!status.model.endsWith("Q8_0.gguf")) throw new Error(status.model)
     const models = listNemotronModels()
-    const q5 = models.find((entry) => entry.model === "q5_k_m")
-    if (!q5?.installed) throw new Error("model list missing q5")
-    if (q5.size <= 0) throw new Error("model size missing")
+    const q8 = models.find((entry) => entry.model === "q8_0")
+    if (!q8?.installed) throw new Error("model list missing q8")
+    if (q8.size <= 0) throw new Error("model size missing")
+    if (models.some((entry) => entry.model === "q5_k_m")) throw new Error("q5_k_m should not be offered")
     engine.dispose()
   })
 
   await test("Nemotron streaming returns committed and tentative text", async () => {
     const engine = new NemotronEngine()
-    const id = await engine.start({ language: "es", model: "q5_k_m" })
+    const id = await engine.start({ language: "es", model: "q8_0" })
     const pcm = Buffer.alloc(4 * 160).toString("base64")
     const update = await engine.feed(id, pcm)
     if (update.committed !== "texto") throw new Error(update.committed)
@@ -145,7 +146,7 @@ async function run() {
     const engine = new NemotronEngine()
     engine.ensureWhisperServer = async () => true
     for (let i = 0; i < 2; i++) {
-      const id = await engine.startCapture({ language: "en", model: "q5_k_m", device: "" })
+      const id = await engine.startCapture({ language: "en", model: "q8_0", device: "" })
       const args = capture.args
       assert.equal(args[args.indexOf("-i") + 1], process.platform === "darwin" ? ":default" : "default")
       engine.cancel(id)
@@ -155,6 +156,7 @@ async function run() {
 
   await test("poll and cancel do not touch a busy native stream", async () => {
     const engine = new NemotronEngine()
+    engine.ensureWhisperServer = async () => false
     const original = fakeModel.createSession
     let release, busy = false, disposed = false
     fakeModel.createSession = () => ({
@@ -176,7 +178,7 @@ async function run() {
       dispose() { disposed = true },
     })
     try {
-      const id = await engine.startCapture({ language: "en", model: "q5_k_m", device: "0" })
+      const id = await engine.startCapture({ language: "en", model: "q8_0", device: "0" })
       capture.stdout.emit("data", Buffer.alloc(15360))
       await new Promise(setImmediate)
       assert(busy)
@@ -206,7 +208,7 @@ async function run() {
       sizes.push(pcm.length)
       return sizes.length === 1 ? "test" : "test passed"
     }
-    const id = await engine.startCapture({ language: "en", model: "q5_k_m", device: "0" })
+    const id = await engine.startCapture({ language: "en", model: "q8_0", device: "0" })
     capture.stdout.emit("data", Buffer.alloc(25600, 10))
     await new Promise(setImmediate)
     const stop = engine.stop(id)
@@ -221,7 +223,7 @@ async function run() {
   await test("a disconnected microphone fails cleanly and the next recording can start", async () => {
     const engine = new NemotronEngine()
     engine.ensureWhisperServer = async () => true
-    const input = { language: "en", model: "q5_k_m", device: "0" }
+    const input = { language: "en", model: "q8_0", device: "0" }
     const id = await engine.startCapture(input)
     await assert.rejects(engine.startCapture(input), /already|active/)
     capture.stderr.emit("data", "device disconnected")
@@ -239,7 +241,7 @@ async function run() {
   await test("silent input and a cancelled final pass cannot produce a prompt", async () => {
     const engine = new NemotronEngine()
     engine.ensureWhisperServer = async () => true
-    const input = { language: "en", model: "q5_k_m", device: "0", sessionID: "one" }
+    const input = { language: "en", model: "q8_0", device: "0", sessionID: "one" }
     const id = await engine.startCapture(input)
     capture.stdout.emit("data", Buffer.alloc(64000))
     assert.equal((await engine.stop(id)).text, "")
@@ -264,7 +266,7 @@ async function run() {
       const engine = new NemotronEngine()
       engine.ensureWhisperServer = async () => true
       engine.whisperInfer = async () => "check the final word"
-      const id = await engine.startCapture({ language: "en", model: "q5_k_m", device: "0", sessionID: "one" })
+      const id = await engine.startCapture({ language: "en", model: "q8_0", device: "0", sessionID: "one" })
       capture.stdout.emit("data", Buffer.alloc(16000, 10))
       const prompt = { text: "Please check the", files: [{ uri: "file:///sample" }] }
       const other = { text: prompt.text }

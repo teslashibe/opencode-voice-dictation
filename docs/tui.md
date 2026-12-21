@@ -60,7 +60,7 @@ on the dictation engine; pause works with Edge (SAPI has no real pause).
 - **Dictation engine** (Windows: `winh`, `whispercpp`, `nemotron`; Linux: `whispercpp`, `nemotron`)
 - **Microphone** (Windows local engines)
 - **Model** (`base-q5_1`, `small-q5_1`, `medium-q5_0`, `large-v3-turbo-q5_0`)
-- **Nemotron model** (`q8_0`, `q5_k_m`, `q4_k_m`)
+- **Nemotron model** (`q8_0`, `q4_k_m`)
 - **Language** (Automatic or any language the selected engine supports: whisper.cpp has 99, Nemotron has 32)
 - **Global terms** and **Project terms** (whisper.cpp only)
 - **Threads** (Automatic or 2–16)
@@ -151,7 +151,7 @@ The first download needs internet. Binaries come from the official
 ### Nemotron Streaming
 
 - Open `/ajustes-voz` → **Motor de dictado** → `Nemotron Streaming (local)`.
-- Choose **Modelo Nemotron** (`q8_0`, `q5_k_m`, `q4_k_m`).
+- Choose **Modelo Nemotron** (`q8_0`, `q4_k_m`).
 - Use **Instalar Nemotron** to download the GGUF model.
 - Install ffmpeg if it is missing.
 - The TUI transcribes in batch: records, stops, then inserts the text.
@@ -292,7 +292,7 @@ them with `/ajustes-voz`:
       "dictation": "winh",
       "micDevice": "",
       "threads": 0,
-      "nemotronModel": "q5_k_m",
+      "nemotronModel": "q8_0",
       "chunkMs": 240
     }
   }
@@ -315,7 +315,7 @@ them with `/ajustes-voz`:
 | `dictation` | `winh` | Windows: `winh`, `whispercpp` or `nemotron`; Linux: `whispercpp` or `nemotron`. |
 | `micDevice` | empty | Windows only. DirectShow microphone name; empty uses the first device. |
 | `threads` | 0 | whisper.cpp threads. `0` uses about 80% of the available CPUs (max 16); override with 2–16. |
-| `nemotronModel` | `q5_k_m` | Nemotron GGUF model (`q8_0`, `q5_k_m`, `q4_k_m`). |
+| `nemotronModel` | `q8_0` | Nemotron GGUF model (`q8_0`, `q4_k_m`). |
 | `chunkMs` | 240 | Nemotron streaming chunk (`240`, `480`, `1120` ms). |
 
 ## WSL

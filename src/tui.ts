@@ -145,9 +145,9 @@ export default Plugin.define({
             : "whispercpp",
       micDevice: optionString("micDevice", ""),
       threads: Math.max(0, Math.min(32, Math.round(optionNumber("threads", 0)))),
-      nemotronModel: ["q8_0", "q5_k_m", "q4_k_m"].includes(optionString("nemotronModel", "q5_k_m"))
-        ? optionString("nemotronModel", "q5_k_m")
-        : "q5_k_m",
+      nemotronModel: ["q8_0", "q4_k_m"].includes(optionString("nemotronModel", "q8_0"))
+        ? optionString("nemotronModel", "q8_0")
+        : "q8_0",
       chunkMs: Math.max(80, Math.min(2000, Math.round(optionNumber("chunkMs", 240)))),
     }
 
@@ -904,7 +904,6 @@ export default Plugin.define({
             current: settings.nemotronModel,
             options: [
               { title: "Q8_0", value: "q8_0", description: "751 MB · máxima precisión" },
-              { title: "Q5_K_M", value: "q5_k_m", description: "560 MB · equilibrado" },
               { title: "Q4_K_M", value: "q4_k_m", description: "496 MB · más rápido" },
             ],
           })

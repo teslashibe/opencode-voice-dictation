@@ -12,8 +12,7 @@ offline.
 
 | Model | Size | Notes |
 |---|---:|---|
-| `Q8_0` | 751 MB | Highest accuracy |
-| `Q5_K_M` | 560 MB | Balanced default |
+| `Q8_0` | 751 MB | Highest accuracy (recommended default) |
 | `Q4_K_M` | 496 MB | Smallest and fastest |
 
 The model transcribes 32 language-locales out of the box, including Spanish
@@ -45,7 +44,7 @@ whisper.cpp or WhisperX.
 
 1. Open **Settings → Voice dictation**.
 2. Choose **Nemotron Streaming (local)** as the dictation engine.
-3. Choose the model (`Q8_0`, `Q5_K_M` or `Q4_K_M`).
+3. Choose the model (`Q8_0` or `Q4_K_M`).
 4. Press **Download engine**. The row shows real progress and can be cancelled.
    The GGUF is verified against the Hugging Face SHA-256 metadata.
 5. Press **Check Nemotron**.
@@ -90,7 +89,7 @@ Initial values in `opencode.jsonc`:
     "package": "opencode-voice-dictation",
     "options": {
       "dictation": "nemotron",
-      "nemotronModel": "q5_k_m",
+      "nemotronModel": "q8_0",
       "chunkMs": 240,
       "language": "auto"
     }
@@ -107,7 +106,7 @@ Initial values in `opencode.jsonc`:
 | It uses CPU instead of the GPU | The Vulkan driver/loader is missing. Update the GPU driver. CPU still works. |
 | The first transcription is slow | The model is loading. Later runs are faster. |
 | No text appears | Check the microphone level and `ffmpeg`. In the TUI, run `/ajustes-voz` → **Comprobar Nemotron**. |
-| Out of memory | Use `Q4_K_M` or `Q5_K_M` instead of `Q8_0`. |
+| Out of memory | Use `Q4_K_M` instead of `Q8_0`. |
 | Windows blocks the native library | Allow the OpenCode plugin folder in antivirus/SmartScreen if you trust the package. |
 
 ## Privacy and license

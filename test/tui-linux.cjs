@@ -280,7 +280,7 @@ function makeContext(options = {}) {
       if (state.transcribeError) throw state.transcribeError
       return state.transcript
     },
-    nemotronStatus: async () => ({ installed: true, model: "q5_k_m", size: 560 * 1024 * 1024, runtime: true, backend: "CPU", error: "" }),
+    nemotronStatus: async () => ({ installed: true, model: "q8_0", size: 751 * 1024 * 1024, runtime: true, backend: "CPU", error: "" }),
     nemotronInstall: async (input) => ({ ok: true, model: input.model, error: "" }),
     nemotronTranscribe: async (input) => {
       state.nemotronCalls.push(input)
@@ -673,7 +673,7 @@ async function run() {
   })
 
   await test("records and transcribes with Nemotron in Linux", async () => {
-    const h = makeContext({ dictation: "nemotron", nemotronModel: "q5_k_m", language: "es", maxSeconds: 30 })
+    const h = makeContext({ dictation: "nemotron", nemotronModel: "q8_0", language: "es", maxSeconds: 30 })
     const cleanup = definition.setup(h.context)
     const dictate = command(h.layers, "dictate")
 
@@ -685,7 +685,7 @@ async function run() {
 
     if (state.nemotronCalls.length !== 1) throw new Error(`nemotron calls ${state.nemotronCalls.length}`)
     const call = state.nemotronCalls[0]
-    if (call.model !== "q5_k_m") throw new Error(`model ${call.model}`)
+    if (call.model !== "q8_0") throw new Error(`model ${call.model}`)
     if (call.language !== "es") throw new Error(`language ${call.language}`)
     if (!h.toasts.some((toast) => toast.message.includes("Dictado insertado"))) {
       throw new Error(`toasts ${JSON.stringify(h.toasts)}`)

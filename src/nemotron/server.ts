@@ -14,7 +14,6 @@ const MODEL_BASE = "https://huggingface.co/handy-computer/nemotron-3.5-asr-strea
 
 const MODELS = {
   q8_0: { file: "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf", size: 751 * 1024 * 1024 },
-  q5_k_m: { file: "nemotron-3.5-asr-streaming-0.6b-Q5_K_M.gguf", size: 560 * 1024 * 1024 },
   q4_k_m: { file: "nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf", size: 496 * 1024 * 1024 },
 } as const
 
@@ -138,7 +137,7 @@ function rootDir(): string {
 }
 
 function modelKey(model: string | undefined): ModelKey {
-  return model && model in MODELS ? (model as ModelKey) : "q5_k_m"
+  return model && model in MODELS ? (model as ModelKey) : "q8_0"
 }
 
 function modelPath(model: string | undefined): string {
@@ -478,7 +477,7 @@ export class NemotronEngine {
   }
 
   /** Preloads an installed model in the background so the first dictation is instant. */
-  async warmup(model = "q5_k_m"): Promise<void> {
+  async warmup(model = "q8_0"): Promise<void> {
     if (await this.ensureWhisperServer() || this.disposed) return
     const key = modelKey(model)
     if (!existsSync(modelPath(key))) return
@@ -581,6 +580,16 @@ export class NemotronEngine {
     model: string
   }): Promise<NemotronResult> {
     if (this.active) this.cancel(this.active.id)
+    if (await this.ensureWhisperServer()) {
+      const pcm = await toPcm(input.audio, input.mime)
+      const pcm16 = Buffer.alloc(pcm.length * 2)
+      for (let i = 0; i < pcm.length; i++) {
+        const s = Math.max(-1, Math.min(1, pcm[i]!))
+        pcm16.writeInt16LE(Math.round(s * 32767), i * 2)
+      }
+      const text = await this.whisperInfer(pcm16, input.language)
+      return { text, language: input.language }
+    }
     const model = await this.model(input.model)
     const pcm = await toPcm(input.audio, input.mime)
     const result = await model.transcribe(pcm, {

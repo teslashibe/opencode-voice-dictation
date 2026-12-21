@@ -222,7 +222,7 @@ Options in `opencode.jsonc`:
       "dictation": "winh",
       "micDevice": "",
       "threads": 0,
-      "nemotronModel": "q5_k_m",
+      "nemotronModel": "q8_0",
       "chunkMs": 240
     }
   }
@@ -251,7 +251,7 @@ Options in `opencode.jsonc`:
   available device.
 - `threads`: whisper.cpp threads. `0` uses about 80 % of the available CPUs
   (max 16). Set `2`, `4`, `8`, `12`, `16`, etc. to override it.
-- `nemotronModel`: `q8_0`, `q5_k_m` or `q4_k_m`.
+- `nemotronModel`: `q8_0` or `q4_k_m`.
 - `chunkMs`: Nemotron streaming chunk in milliseconds (`240`, `480`, `1120`).
 
 You can also change these options without editing JSON from `/ajustes-voz`. The
@@ -501,7 +501,7 @@ on the roadmap will only require an API key.
 | ffmpeg | — | Windows/Linux/macOS. Shows whether it is installed and offers **Install ffmpeg** (winget, system password, or Homebrew). |
 | Download engine | — | Windows/Linux. Downloads the official binary and the model to the plugin's local data folder. |
 | Check whisper.cpp | — | Windows/Linux. Shows whether the server and model are installed. |
-| Nemotron model | `Q5_K_M` | `Q8_0` (751 MB), `Q5_K_M` (560 MB) or `Q4_K_M` (496 MB). |
+| Nemotron model | `Q8_0` | `Q8_0` (751 MB) or `Q4_K_M` (496 MB). |
 | Nemotron language | Automatic | The 32 locales Nemotron 3.5 supports out of the box, including `ru-RU`, `zh-CN` and `fr-FR`. Automatic detects the language. Indonesian is not included; use whisper.cpp or WhisperX for Indonesian. |
 | Nemotron streaming chunk | 240 ms | 240, 480 or 1120 ms. Smaller is faster; larger can be more accurate. |
 | Download Nemotron | — | Downloads the GGUF model to the plugin's local data folder. |

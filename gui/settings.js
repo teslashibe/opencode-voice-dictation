@@ -1119,9 +1119,8 @@ function createSettings(deps) {
           "nemotron-model",
           t("nemotron.model"),
           t("nemotron.model.description"),
-          selectControl(t("nemotron.model"), nem.model, [
-            { value: "q8_0", label: "Q8_0 · 751 MB" },
-            { value: "q5_k_m", label: `Q5_K_M · 560 MB · ${t("models.recommended")}` },
+          selectControl(t("nemotron.model"), nem.model === "q4_k_m" ? "q4_k_m" : "q8_0", [
+            { value: "q8_0", label: `Q8_0 · 751 MB · ${t("models.recommended")}` },
             { value: "q4_k_m", label: "Q4_K_M · 496 MB" },
           ], (value) => patchNemotron({ model: value })),
         ),

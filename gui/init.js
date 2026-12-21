@@ -83,7 +83,7 @@ module.exports = plugin.defineWindow((ctx) => {
     threads: 0,
   })
   const nemotron = makeStore(StoreService.Value("nemotron", {}), {
-    model: "q5_k_m",
+    model: "q8_0",
     language: "auto",
     chunkMs: 240,
     streaming: true,

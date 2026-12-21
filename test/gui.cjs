@@ -216,7 +216,7 @@ function makeHost(options = {}) {
           output = { installed: false, ready: false, model: "base-q5_1", error: "", ffmpeg: false, ffmpegVersion: "", ffmpegPath: "" }
           break
         case "nemotronStatus":
-          output = { installed: false, model: "q5_k_m", size: 0, runtime: false, backend: "", error: "" }
+          output = { installed: false, model: "q8_0", size: 0, runtime: false, backend: "", error: "" }
           break
         case "whisperCppInstallProgress":
         case "nemotronInstallProgress":
