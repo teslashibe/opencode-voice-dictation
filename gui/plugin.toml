@@ -2,7 +2,7 @@
 
 id = "voice-dictation"
 name = "Voice dictation"
-version = "0.26.0"
+version = "0.27.0"
 contract = "1.22"
 description = "Dictate into the prompt and read the last response aloud. Requires Desktop GUI contract 1.22"
 homepage = "https://github.com/teslashibe/opencode-voice-dictation#readme"
@@ -33,4 +33,4 @@ name = "whisper"
 name = "whispercpp"
 
 [[stores]]
-name = "nemotron"
+name = "live"

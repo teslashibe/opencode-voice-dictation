@@ -20,8 +20,8 @@ function loadTs(file) {
 
 const {
   SPEECH_LANGUAGES,
-  NEMOTRON_LANGUAGES,
-  NEMOTRON_LOCALES,
+  LIVE_LANGUAGES,
+  LIVE_LOCALES,
   baseLanguage,
   languageLabel,
   preferredLocale,
@@ -59,14 +59,14 @@ test("the catalog includes Russian, Chinese and French", () => {
   }
 })
 
-test("Nemotron exposes its 32 production locales", () => {
-  if (NEMOTRON_LOCALES.length !== 32) throw new Error(`locales ${NEMOTRON_LOCALES.length}`)
+test("the live engine exposes its 32 production locales", () => {
+  if (LIVE_LOCALES.length !== 32) throw new Error(`locales ${LIVE_LOCALES.length}`)
   for (const locale of ["ru-RU", "zh-CN", "fr-FR"]) {
-    if (!NEMOTRON_LOCALES.includes(locale)) throw new Error(`missing ${locale}`)
+    if (!LIVE_LOCALES.includes(locale)) throw new Error(`missing ${locale}`)
   }
-  const codes = new Set(NEMOTRON_LANGUAGES.map((language) => language.code))
+  const codes = new Set(LIVE_LANGUAGES.map((language) => language.code))
   for (const code of ["ru", "zh", "fr", "es", "en", "pt", "de", "no"]) {
-    if (!codes.has(code)) throw new Error(`missing nemotron language ${code}`)
+    if (!codes.has(code)) throw new Error(`missing live language ${code}`)
   }
 })
 

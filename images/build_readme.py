@@ -94,7 +94,7 @@ def dictation_languages():
         im,
         "MULTILINGUAL DICTATION",
         "99 languages, one prompt.",
-        "Whisper, whisper.cpp and Nemotron. Automatic follows OpenCode.",
+        "Whisper and whisper.cpp. Automatic follows OpenCode.",
     )
     shot = Image.open(os.path.join(SOURCE, "new-idioma", "Captura de pantalla 2026-12-02 104423.png"))
     crop = shot.crop((280, 520, 1059, 800))

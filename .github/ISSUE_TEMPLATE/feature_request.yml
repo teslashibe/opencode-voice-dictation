@@ -31,7 +31,6 @@ body:
         - TUI
         - whisper.cpp
         - WhisperX
-        - Nemotron Streaming
         - Read aloud
         - Languages
         - Custom vocabulary

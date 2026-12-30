@@ -1,9 +1,9 @@
 # Voice dictation for OpenCode Desktop
 
-Version 0.26.0 builds on [upstream 0.25.1](https://github.com/evious/opencode-voice-dictation/releases/tag/v0.25.1). Use OpenCode Desktop 2.6.6 with GUI contract 1.22.
+Version 0.27.0 builds on [upstream 0.25.1](https://github.com/evious/opencode-voice-dictation/releases/tag/v0.25.1). Use OpenCode Desktop 2.6.6 with GUI contract 1.22.
 
 ```sh
-opencode plugin add 'github:teslashibe/opencode-voice-dictation#v0.26.0'
+opencode plugin add 'github:teslashibe/opencode-voice-dictation#v0.27.0'
 ```
 
 Enable only one copy of the plugin. If you already use a local checkout, update that checkout and reload it in Desktop.
@@ -22,13 +22,25 @@ On a local server, the `prompt` hook pairs Desktop's `Composer.Submitted` notifi
 
 ## Live transcription on macOS and Linux
 
-Select Nemotron in **Settings → Voice dictation** and turn on **Live transcription**. Turning it off records a WAV with Desktop and transcribes it on stop.
+Select the `live` engine in **Settings → Voice dictation** and turn on **Live transcription**. Turning it off records a WAV with Desktop and transcribes it on stop.
 
 The local OpenCode server runs ffmpeg at 16 kHz mono using AVFoundation on macOS or PulseAudio on Linux. The window polls for text every 180 ms. Switching sessions cancels capture. If the window stops polling, the server closes the microphone after 15 seconds.
 
-On Apple Silicon, live mode automatically uses Whisper large-v3-turbo when `/opt/homebrew/bin/whisper-server` and `~/.local/share/whisper-cpp/ggml-large-v3-turbo-q5_0.bin` are available. The server listens on `127.0.0.1:18993`. It checks for new speech about every 700 ms and transcribes the recording so far, so longer recordings can take more time. The final pass includes audio still in the ffmpeg pipe when you press Send.
+### Install the engine on macOS
 
-If Whisper is unavailable at startup, the plugin streams audio to the installed Nemotron model in 240 ms chunks. The window reads a copy of the last completed update and shows tentative words as ghost text.
+The `live` engine runs Whisper large-v3-turbo through whisper-server from whisper.cpp. Install it with Homebrew:
+
+```sh
+brew install whisper-cpp
+```
+
+The plugin looks for the binary at `/opt/homebrew/bin/whisper-server` and then `/usr/local/bin/whisper-server`, and for the model at `~/.local/share/whisper-cpp/ggml-large-v3-turbo-q5_0.bin`. Download the model once:
+
+```sh
+mkdir -p ~/.local/share/whisper-cpp && curl -L -o ~/.local/share/whisper-cpp/ggml-large-v3-turbo-q5_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+```
+
+ffmpeg decodes the audio: `brew install ffmpeg`. The server listens on `127.0.0.1:18993`. It checks for new speech about every 700 ms and transcribes the recording so far, so longer recordings can take more time. The final pass includes audio still in the ffmpeg pipe when you press Send.
 
 ## Read aloud
 

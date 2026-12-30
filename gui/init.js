@@ -82,10 +82,8 @@ module.exports = plugin.defineWindow((ctx) => {
     language: "auto",
     threads: 0,
   })
-  const nemotron = makeStore(StoreService.Value("nemotron", {}), {
-    model: "q8_0",
+  const live = makeStore(StoreService.Value("live", {}), {
     language: "auto",
-    chunkMs: 240,
     streaming: true,
   })
 
@@ -97,9 +95,15 @@ module.exports = plugin.defineWindow((ctx) => {
     tts,
     whisper,
     whisperCppPrefs,
-    nemotron,
+    live,
   ]
   for (const store of stores) store.changed.Connect(() => touch())
+
+  if (engine.get().mode === "nemotron") engine.patch({ mode: "live" })
+  const engineMode = () => {
+    const mode = engine.get().mode
+    return mode === "nemotron" ? "live" : mode
+  }
 
   const appLocale = () => App.Locale()
   const t = createTranslator(appLocale, () => prefs.get().uiLocale)
@@ -153,7 +157,7 @@ module.exports = plugin.defineWindow((ctx) => {
     audio: Audio,
     rpc,
     composer: Composer,
-    stores: { nemotron, recorder },
+    stores: { live, recorder },
     t,
     changed,
     toast: Toast,
@@ -181,7 +185,7 @@ module.exports = plugin.defineWindow((ctx) => {
       engine,
       whisper,
       whispercpp: whisperCppPrefs,
-      nemotron,
+      live,
     },
     t,
     changed,
@@ -214,13 +218,13 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const localMode = () => {
-    const mode = engine.get().mode
-    return mode === "whisper" || mode === "whispercpp" || mode === "nemotron" ? mode : undefined
+    const mode = engineMode()
+    return mode === "whisper" || mode === "whispercpp" || mode === "live" ? mode : undefined
   }
 
   const streamingEnabled = () =>
-    localMode() === "nemotron" &&
-    nemotron.get().streaming !== false &&
+    localMode() === "live" &&
+    live.get().streaming !== false &&
     (App.Platform === "macos" || App.Platform === "linux")
 
   const reason = (code, detail, available) => {
@@ -246,7 +250,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const localError = () => {
     const mode = localMode()
     return t(
-      mode === "whispercpp" ? "error.whispercpp" : mode === "nemotron" ? "error.nemotron" : "error.whisper",
+      mode === "whispercpp" ? "error.whispercpp" : mode === "live" ? "error.live" : "error.whisper",
     )
   }
 
@@ -469,17 +473,13 @@ module.exports = plugin.defineWindow((ctx) => {
               },
               { timeout: 300 },
             )
-          : mode === "nemotron"
+          : mode === "live"
             ? await rpc(
-                "nemotronTranscribe",
+                "liveTranscribe",
                 {
                   audio,
                   mime: "audio/wav",
-                  language:
-                    nemotron.get().language === "auto"
-                      ? appLocale() || "auto"
-                      : nemotron.get().language,
-                  model: nemotron.get().model,
+                  language: live.get().language === "auto" ? appLocale() || "auto" : live.get().language,
                 },
                 { timeout: 300 },
               )
@@ -506,8 +506,8 @@ module.exports = plugin.defineWindow((ctx) => {
           t(
             mode === "whispercpp"
               ? "whispercpp.empty"
-              : mode === "nemotron"
-                ? "nemotron.empty"
+              : mode === "live"
+                ? "live.empty"
                 : "whisper.empty",
           ),
         )
@@ -550,7 +550,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return
     }
 
-    if (engine.get().mode === "windows") {
+    if (engineMode() === "windows") {
       void toggleWindows()
       return
     }
@@ -706,7 +706,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   /** @returns {ComposerPillView | undefined} */
   const view = () => {
-    const mode = engine.get().mode
+    const mode = engineMode()
 
     if (mode === "windows") {
       return windowsActive
@@ -723,10 +723,8 @@ module.exports = plugin.defineWindow((ctx) => {
           }
     }
 
-    if (mode === "whisper" || mode === "whispercpp" || mode === "nemotron") {
-      const title = t(
-        mode === "whispercpp" ? "pill.whispercpp" : mode === "nemotron" ? "pill.nemotron" : "pill.whisper",
-      )
+    if (mode === "whisper" || mode === "whispercpp" || mode === "live") {
+      const title = t(mode === "whispercpp" ? "pill.whispercpp" : mode === "live" ? "pill.live" : "pill.whisper")
 
       if (whisperState === "starting") return { label: t("pill.starting"), icon: "mic", title: t("pill.cancel") }
       if (whisperState === "recording") {
@@ -803,7 +801,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const termsView = (props) => {
-    const mode = engine.get().mode
+    const mode = engineMode()
     if (mode !== "whisper" && mode !== "whispercpp") return null
 
     return {
@@ -814,7 +812,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const termsMenu = (_view, props) => {
-    const mode = engine.get().mode
+    const mode = engineMode()
     if (mode !== "whisper" && mode !== "whispercpp") return null
 
     const directory = props && props.directory ? props.directory : ""

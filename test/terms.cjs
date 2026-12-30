@@ -35,8 +35,8 @@ function test(name, fn) {
 }
 
 test("normalizeTerms splits, trims and deduplicates", () => {
-  const terms = normalizeTerms(" opencode, whisper.cpp ; Nemotron\nopencode ,  --max-tokens ")
-  const expected = ["opencode", "whisper.cpp", "Nemotron", "--max-tokens"]
+  const terms = normalizeTerms(" opencode, whisper.cpp ; ffmpeg\nopencode ,  --max-tokens ")
+  const expected = ["opencode", "whisper.cpp", "ffmpeg", "--max-tokens"]
   if (JSON.stringify(terms) !== JSON.stringify(expected)) {
     throw new Error(JSON.stringify(terms))
   }
@@ -55,8 +55,8 @@ test("normalizeTerms caps the list", () => {
 })
 
 test("mergeTerms adds project terms after global terms", () => {
-  const terms = mergeTerms("opencode, whisper", "whisper, Nemotron")
-  if (JSON.stringify(terms) !== JSON.stringify(["opencode", "whisper", "Nemotron"])) {
+  const terms = mergeTerms("opencode, whisper", "whisper, ffmpeg")
+  if (JSON.stringify(terms) !== JSON.stringify(["opencode", "whisper", "ffmpeg"])) {
     throw new Error(JSON.stringify(terms))
   }
 })

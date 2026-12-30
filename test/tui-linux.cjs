@@ -25,7 +25,7 @@ const insertModule = loadTs(join(root, "src", "tui", "insert.ts"))
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const state = {
-  capabilities: { platform: "linux", engines: ["whispercpp", "nemotron"] },
+  capabilities: { platform: "linux", engines: ["whispercpp"] },
   status: {
     installed: true,
     ready: false,
@@ -53,7 +53,7 @@ const state = {
   recordStops: 0,
   recordCancels: 0,
   transcribeCalls: [],
-  nemotronCalls: [],
+  liveCalls: [],
   insertCalls: [],
   edgeCalls: [],
   listCalls: [],
@@ -73,7 +73,7 @@ const state = {
 }
 
 function reset() {
-  state.capabilities = { platform: "linux", engines: ["whispercpp", "nemotron"] }
+  state.capabilities = { platform: "linux", engines: ["whispercpp"] }
   state.status = {
     installed: true,
     ready: false,
@@ -101,7 +101,7 @@ function reset() {
   state.recordStops = 0
   state.recordCancels = 0
   state.transcribeCalls = []
-  state.nemotronCalls = []
+  state.liveCalls = []
   state.insertCalls = []
   state.edgeCalls = []
   state.listCalls = []
@@ -280,11 +280,10 @@ function makeContext(options = {}) {
       if (state.transcribeError) throw state.transcribeError
       return state.transcript
     },
-    nemotronStatus: async () => ({ installed: true, model: "q8_0", size: 751 * 1024 * 1024, runtime: true, backend: "CPU", error: "" }),
-    nemotronInstall: async (input) => ({ ok: true, model: input.model, error: "" }),
-    nemotronTranscribe: async (input) => {
-      state.nemotronCalls.push(input)
-      return { text: "texto nemotron", language: "es" }
+    liveStatus: async () => ({ available: false, server: false, model: false, binaryPath: "", modelPath: "", error: "" }),
+    liveTranscribe: async (input) => {
+      state.liveCalls.push(input)
+      return { text: "texto en vivo", language: "es" }
     },
     edgeSpeak: async (input) => {
       state.edgeCalls.push(input)
@@ -672,20 +671,36 @@ async function run() {
     cleanup()
   })
 
-  await test("records and transcribes with Nemotron in Linux", async () => {
-    const h = makeContext({ dictation: "nemotron", nemotronModel: "q8_0", language: "es", maxSeconds: 30 })
+  await test("Linux never offers the live engine", async () => {
+    const h = makeContext()
+    const cleanup = definition.setup(h.context)
+    state.selectQueue = ["dictation", "done"]
+
+    await command(h.layers, "settings").run()
+
+    const dialog = state.selectCalls.find((call) => call.title === "Motor de dictado")
+    if (!dialog) throw new Error("engine dialog missing")
+    const values = dialog.options.map((option) => option.value)
+    if (values.join(",") !== "whispercpp") throw new Error(`options ${values.join(",")}`)
+    if (state.storageSettings.dictation !== "whispercpp") throw new Error(`dictation ${state.storageSettings.dictation}`)
+    cleanup()
+  })
+
+  await test("a removed engine setting falls back to whisper.cpp in Linux", async () => {
+    const h = makeContext({ dictation: "nemotron", language: "es", maxSeconds: 30 })
     const cleanup = definition.setup(h.context)
     const dictate = command(h.layers, "dictate")
+
+    if (state.storageSettings.dictation !== "whispercpp") throw new Error(`dictation ${state.storageSettings.dictation}`)
 
     await dictate.run()
     if (state.recordStarts.length !== 1) throw new Error("recording did not start")
 
     await dictate.run()
-    await tick(20)
 
-    if (state.nemotronCalls.length !== 1) throw new Error(`nemotron calls ${state.nemotronCalls.length}`)
-    const call = state.nemotronCalls[0]
-    if (call.model !== "q8_0") throw new Error(`model ${call.model}`)
+    if (state.transcribeCalls.length !== 1) throw new Error(`transcribe calls ${state.transcribeCalls.length}`)
+    if (state.liveCalls.length !== 0) throw new Error(`live calls ${state.liveCalls.length}`)
+    const call = state.transcribeCalls[0]
     if (call.language !== "es") throw new Error(`language ${call.language}`)
     if (!h.toasts.some((toast) => toast.message.includes("Dictado insertado"))) {
       throw new Error(`toasts ${JSON.stringify(h.toasts)}`)

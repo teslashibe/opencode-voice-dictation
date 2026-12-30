@@ -5,7 +5,7 @@ contact_links:
     about: Install, settings, engines and troubleshooting.
   - name: Guides
     url: https://github.com/evious/opencode-voice-dictation/tree/main/docs
-    about: whisper.cpp, WhisperX, Nemotron and the TUI.
+    about: whisper.cpp, WhisperX and the TUI.
   - name: Releases
     url: https://github.com/evious/opencode-voice-dictation/releases
     about: Changelog and published versions.

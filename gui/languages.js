@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.UI_LOCALE_LABELS = exports.UI_LOCALES = exports.WHISPER_LANGUAGES = exports.NEMOTRON_LANGUAGES = exports.NEMOTRON_LOCALES = exports.PREFERRED_LOCALE = exports.SPEECH_LANGUAGE_BY_CODE = exports.SPEECH_LANGUAGES = void 0;
+exports.UI_LOCALE_LABELS = exports.UI_LOCALES = exports.WHISPER_LANGUAGES = exports.LIVE_LANGUAGES = exports.LIVE_LOCALES = exports.PREFERRED_LOCALE = exports.SPEECH_LANGUAGE_BY_CODE = exports.SPEECH_LANGUAGES = void 0;
 exports.baseLanguage = baseLanguage;
 exports.speechLanguage = speechLanguage;
 exports.languageLabel = languageLabel;
@@ -111,7 +111,7 @@ exports.SPEECH_LANGUAGES = [
 exports.SPEECH_LANGUAGE_BY_CODE = new Map(exports.SPEECH_LANGUAGES.map((language) => [language.code, language]));
 /**
  * Default locale for each base code. Used when an engine wants a locale
- * instead of a base code (Nemotron) and to pick a voice.
+ * instead of a base code (live transcription) and to pick a voice.
  */
 exports.PREFERRED_LOCALE = {
     ar: "ar-AR",
@@ -144,8 +144,8 @@ exports.PREFERRED_LOCALE = {
     vi: "vi-VN",
     zh: "zh-CN",
 };
-/** Locales Nemotron 3.5 transcribes out of the box (19 + 13). */
-exports.NEMOTRON_LOCALES = [
+/** Locales the live engine transcribes out of the box (19 + 13). */
+exports.LIVE_LOCALES = [
     "en-US",
     "en-GB",
     "es-US",
@@ -196,15 +196,15 @@ function languageLabel(code) {
 }
 function preferredLocale(code) {
     const base = baseLanguage(code);
-    return exports.PREFERRED_LOCALE[base] ?? exports.NEMOTRON_LOCALES.find((locale) => baseLanguage(locale) === base);
+    return exports.PREFERRED_LOCALE[base] ?? exports.LIVE_LOCALES.find((locale) => baseLanguage(locale) === base);
 }
-const nemotronAliases = { nb: "no" };
-const nemotronCodes = new Set(exports.NEMOTRON_LOCALES.map((locale) => {
+const liveAliases = { nb: "no" };
+const liveCodes = new Set(exports.LIVE_LOCALES.map((locale) => {
     const base = baseLanguage(locale);
-    return nemotronAliases[base] ?? base;
+    return liveAliases[base] ?? base;
 }));
-/** Speech languages with production Nemotron support. */
-exports.NEMOTRON_LANGUAGES = exports.SPEECH_LANGUAGES.filter((language) => nemotronCodes.has(language.code));
+/** Speech languages the live engine supports. */
+exports.LIVE_LANGUAGES = exports.SPEECH_LANGUAGES.filter((language) => liveCodes.has(language.code));
 /** Speech languages supported by whisper.cpp and WhisperX. */
 exports.WHISPER_LANGUAGES = exports.SPEECH_LANGUAGES;
 /** Languages the plugin interface itself is translated into. */

@@ -4,8 +4,8 @@
  * The canonical value is always the ISO 639-1 base code (`ru`, `zh`, `fr`).
  * Each engine translates it to its own format:
  *
- * - whisper.cpp and WhisperX accept the base code directly.
- * - Nemotron expects a locale (`ru-RU`); `preferredLocale` holds the default.
+ * - whisper.cpp, WhisperX and the live engine accept the base code directly.
+ * - `preferredLocale` holds the default locale (`ru-RU`) for each base code.
  * - Edge TTS and System.Speech are filtered by base code and show the exact
  *   locale of each voice.
  */
@@ -123,8 +123,8 @@ export const SPEECH_LANGUAGE_BY_CODE: ReadonlyMap<string, SpeechLanguage> = new 
 )
 
 /**
- * Default locale for each base code. Used when an engine wants a locale
- * instead of a base code (Nemotron) and to pick a voice.
+ * Default locale for each base code. Used when a consumer wants a locale
+ * instead of a base code and to pick a voice.
  */
 export const PREFERRED_LOCALE: Readonly<Record<string, string>> = {
   ar: "ar-AR",
@@ -158,8 +158,8 @@ export const PREFERRED_LOCALE: Readonly<Record<string, string>> = {
   zh: "zh-CN",
 }
 
-/** Locales Nemotron 3.5 transcribes out of the box (19 + 13). */
-export const NEMOTRON_LOCALES: readonly string[] = [
+/** Locales the live dictation engine is configured for (19 + 13). */
+export const LIVE_LOCALES: readonly string[] = [
   "en-US",
   "en-GB",
   "es-US",
@@ -213,20 +213,47 @@ export function languageLabel(code: string | undefined): string {
 
 export function preferredLocale(code: string | undefined): string | undefined {
   const base = baseLanguage(code)
-  return PREFERRED_LOCALE[base] ?? NEMOTRON_LOCALES.find((locale) => baseLanguage(locale) === base)
+  return PREFERRED_LOCALE[base] ?? LIVE_LOCALES.find((locale) => baseLanguage(locale) === base)
 }
 
-const nemotronAliases: Readonly<Record<string, string>> = { nb: "no" }
-const nemotronCodes = new Set(
-  NEMOTRON_LOCALES.map((locale) => {
+/**
+ * Resolves a base code or locale to one of `supported`, falling back to
+ * `LIVE_LOCALES`. `auto` omits the hint.
+ */
+export function resolveLiveLanguage(
+  value: string | undefined,
+  supported: readonly string[] = LIVE_LOCALES,
+): string | undefined {
+  if (!value || value === "auto") return undefined
+
+  const pool = supported.length > 0 ? supported : LIVE_LOCALES
+  const exact = pool.find((code) => code.toLowerCase() === value.toLowerCase())
+  if (exact) return exact
+
+  const base = baseLanguage(value)
+  const preferred = preferredLocale(base)
+  if (preferred) {
+    const match = pool.find((code) => code.toLowerCase() === preferred.toLowerCase())
+    if (match) return match
+  }
+
+  const match = pool.find((code) => baseLanguage(code) === base)
+  if (match) return match
+
+  throw new Error(`Live dictation does not support the language "${value}".`)
+}
+
+const liveAliases: Readonly<Record<string, string>> = { nb: "no" }
+const liveCodes = new Set(
+  LIVE_LOCALES.map((locale) => {
     const base = baseLanguage(locale)
-    return nemotronAliases[base] ?? base
+    return liveAliases[base] ?? base
   }),
 )
 
-/** Speech languages with production Nemotron support. */
-export const NEMOTRON_LANGUAGES: readonly SpeechLanguage[] = SPEECH_LANGUAGES.filter((language) =>
-  nemotronCodes.has(language.code),
+/** Speech languages covered by `LIVE_LOCALES`. */
+export const LIVE_LANGUAGES: readonly SpeechLanguage[] = SPEECH_LANGUAGES.filter((language) =>
+  liveCodes.has(language.code),
 )
 
 /** Speech languages supported by whisper.cpp and WhisperX. */

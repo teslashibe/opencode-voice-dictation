@@ -1,6 +1,6 @@
 const {
   SPEECH_LANGUAGES,
-  NEMOTRON_LANGUAGES,
+  LIVE_LANGUAGES,
   UI_LOCALES,
   UI_LOCALE_LABELS,
   baseLanguage,
@@ -49,7 +49,12 @@ function platformFromApp(value) {
 function createSettings(deps) {
   const { ctx, ui, services, stores, t, changed, rpc, speaker, diagnose, sendWinH, appLocale, toast } = deps
   const { audio, sessions, processService } = services
-  const { prefs, speech, recorder, tts, engine, whisper, whispercpp: whisperCppPrefs, nemotron } = stores
+  const { prefs, speech, recorder, tts, engine, whisper, whispercpp: whisperCppPrefs, live } = stores
+
+  const engineMode = () => {
+    const mode = engine.get().mode
+    return mode === "nemotron" ? "live" : mode
+  }
 
   const pythonEditor = ctx.CreateEditor(whisper.get().python || "")
   const globalTermsEditor = ctx.CreateEditor(prefs.get().terms || "")
@@ -63,15 +68,12 @@ function createSettings(deps) {
     whisperCppBusy: false,
     whisperCppCheckBusy: false,
     whisperCppFfmpegBusy: false,
-    nemotronBusy: false,
-    nemotronCheckBusy: false,
-    nemotronStatus: undefined,
+    liveCheckBusy: false,
+    liveStatus: undefined,
     whisperCppProgress: undefined,
-    nemotronProgress: undefined,
     ffmpeg: undefined,
     platform: platformFromApp(deps.appPlatform),
     whisperCppModels: [],
-    nemotronModels: [],
     microphones: [],
     micLevel: 0,
     micTesting: false,
@@ -100,7 +102,7 @@ function createSettings(deps) {
     touch()
     void loadSpeechLanguages(mode)
     if (mode === "whispercpp") void readWhisperCppStatus().catch(() => {})
-    if (mode === "nemotron") void readNemotronStatus().catch(() => {})
+    if (mode === "live") void readLiveStatus().catch(() => {})
   }
   const patchWhisper = (change) => {
     whisper.patch(change)
@@ -110,10 +112,9 @@ function createSettings(deps) {
     whisperCppPrefs.patch(change)
     touch()
   }
-  const patchNemotron = (change) => {
-    nemotron.patch(change)
+  const patchLive = (change) => {
+    live.patch(change)
     touch()
-    if (change.model !== undefined) void readNemotronStatus().catch(() => {})
   }
 
   const appLanguage = () => baseLanguage(appLocale())
@@ -133,22 +134,17 @@ function createSettings(deps) {
     return status
   }
 
-  const readNemotronStatus = async () => {
-    const status = await rpc("nemotronStatus", { model: nemotron.get().model }, { timeout: 120 })
-    state.nemotronStatus = status
+  const readLiveStatus = async () => {
+    const status = await rpc("liveStatus", {}, { timeout: 60 })
+    state.liveStatus = status || { available: false, error: "" }
     touch()
-    void readWhisperCppStatus().catch(() => {})
-    return status
+    return state.liveStatus
   }
 
   const readModelLists = async () => {
     await Promise.allSettled([
       rpc("whisperCppModels", {}).then((list) => {
         state.whisperCppModels = Array.isArray(list) ? list : []
-        touch()
-      }),
-      rpc("nemotronModels", {}).then((list) => {
-        state.nemotronModels = Array.isArray(list) ? list : []
         touch()
       }),
     ])
@@ -242,7 +238,7 @@ function createSettings(deps) {
       const list = await rpc("speechLanguages", { engine: mode })
       state.engineLanguages = Array.isArray(list) && list.length > 0 ? list : SPEECH_LANGUAGES
     } catch {
-      state.engineLanguages = mode === "nemotron" ? NEMOTRON_LANGUAGES : SPEECH_LANGUAGES
+      state.engineLanguages = mode === "live" ? LIVE_LANGUAGES : SPEECH_LANGUAGES
     }
     touch()
   }
@@ -254,7 +250,7 @@ function createSettings(deps) {
         if (result.locales.length > 0) {
           state.locales = result.locales
           touch()
-          if (engine.get().mode === "system") void loadSpeechLanguages("system")
+          if (engineMode() === "system") void loadSpeechLanguages("system")
         }
       })
       .catch(() => {})
@@ -275,18 +271,6 @@ function createSettings(deps) {
       if (!result.ok) throw new Error(result.error || "?")
       await readModelLists()
       await readWhisperCppStatus().catch(() => {})
-      showToast("success", t("pill.title"), t("models.delete.ok", { model }))
-    } catch (cause) {
-      showToast("error", t("pill.title"), t("models.delete.error", { error: errorMessage(cause, "?") }))
-    }
-  }
-
-  const deleteNemotronModel = async (model) => {
-    try {
-      const result = await rpc("nemotronDelete", { model })
-      if (!result.ok) throw new Error(result.error || "?")
-      await readModelLists()
-      await readNemotronStatus().catch(() => {})
       showToast("success", t("pill.title"), t("models.delete.ok", { model }))
     } catch (cause) {
       showToast("error", t("pill.title"), t("models.delete.error", { error: errorMessage(cause, "?") }))
@@ -404,88 +388,25 @@ function createSettings(deps) {
     }
   }
 
-  const installNemotron = async () => {
-    state.nemotronBusy = true
+  const checkLive = async () => {
+    state.liveCheckBusy = true
     touch()
-    let polling = true
-    const readProgress = async () => {
-      try {
-        updateProgress("nemotronProgress", await rpc("nemotronInstallProgress", {}))
-      } catch {}
-    }
-    void readProgress()
-    const poll = (async () => {
-      while (polling) {
-        await task.wait(0.5)
-        if (!polling) break
-        await readProgress()
-      }
-    })()
-
     try {
-      const result = await rpc("nemotronInstall", { model: nemotron.get().model }, { timeout: 300 })
-      if (result.ok) {
-        showToast("success", t("pill.title"), t("nemotron.install.ok", { model: result.model }))
-        await readNemotronStatus().catch(() => {})
-        await readModelLists()
+      const status = await readLiveStatus()
+      if (status.available) {
+        showToast("success", t("pill.title"), t("live.test.ready", { model: folderName(status.modelPath) || "" }))
       } else {
-        showToast(
-          "error",
-          t("pill.title"),
-          t("nemotron.install.error", { error: result.error || "?" }),
-          true,
-        )
+        showToast("error", t("pill.title"), status.error || t("live.test.missing"), true)
       }
     } catch (cause) {
       showToast(
         "error",
         t("pill.title"),
-        t("nemotron.install.error", { error: errorMessage(cause, "?") }),
+        t("live.test.error", { error: errorMessage(cause, "?") }),
         true,
       )
     } finally {
-      polling = false
-      void poll
-      state.nemotronBusy = false
-      state.nemotronProgress = undefined
-      touch()
-    }
-  }
-
-  const cancelNemotronDownload = () => {
-    void rpc("nemotronCancelInstall", {}).catch(() => {})
-  }
-
-  const checkNemotron = async () => {
-    state.nemotronCheckBusy = true
-    touch()
-    try {
-      const status = await readNemotronStatus()
-      if (!status.installed) {
-        showToast("error", t("pill.title"), t("nemotron.test.missing"))
-      } else if (!status.runtime) {
-        showToast(
-          "error",
-          t("pill.title"),
-          t("nemotron.test.error", { error: status.error || "transcribe.cpp unavailable" }),
-          true,
-        )
-      } else {
-        showToast(
-          "success",
-          t("pill.title"),
-          t("nemotron.test.ready", { model: status.model, backend: status.backend || "auto" }),
-        )
-      }
-    } catch (cause) {
-      showToast(
-        "error",
-        t("pill.title"),
-        t("nemotron.test.error", { error: errorMessage(cause, "?") }),
-        true,
-      )
-    } finally {
-      state.nemotronCheckBusy = false
+      state.liveCheckBusy = false
       touch()
     }
   }
@@ -710,7 +631,8 @@ function createSettings(deps) {
     void rpc("capabilities", {})
       .then((caps) => {
         state.platform = caps.platform
-        if (!caps.engines.includes(engine.get().mode) && caps.engines.length > 0) {
+        const mode = engineMode()
+        if (!caps.engines.includes(mode) && caps.engines.length > 0) {
           patchEngine(caps.engines[0] || "windows")
         }
         touch()
@@ -729,21 +651,22 @@ function createSettings(deps) {
     if (pageLoaded) return
     pageLoaded = true
     if (platform() === "win32") loadLocales()
-    if (platform() === "linux" || engine.get().mode === "whispercpp") {
+    if (platform() === "linux" || engineMode() === "whispercpp") {
       void readWhisperCppStatus().catch(() => {})
     }
-    if (engine.get().mode === "nemotron") void readNemotronStatus().catch(() => {})
-    void loadSpeechLanguages(engine.get().mode)
+    const mode = engineMode()
+    if (mode === "live") void readLiveStatus().catch(() => {})
+    void loadSpeechLanguages(mode)
     void readModelLists()
     void loadMicrophones()
   }
 
   const engineOptions = () => {
-    if (platform() === "macos") return [{ value: "nemotron", label: t("engine.nemotron") }]
+    if (platform() === "macos") return [{ value: "live", label: t("engine.live") }]
     if (platform() === "linux") {
       return [
         { value: "whispercpp", label: t("engine.whispercpp") },
-        { value: "nemotron", label: t("engine.nemotron") },
+        { value: "live", label: t("engine.live") },
       ]
     }
     return [
@@ -751,7 +674,7 @@ function createSettings(deps) {
       { value: "system", label: t("engine.system") },
       { value: "whisper", label: t("engine.whisper") },
       { value: "whispercpp", label: t("engine.whispercpp") },
-      { value: "nemotron", label: t("engine.nemotron") },
+      { value: "live", label: t("engine.live") },
     ]
   }
 
@@ -831,14 +754,17 @@ function createSettings(deps) {
       : t("whispercpp.ffmpeg.missing")
   }
 
-  const nemotronDescription = () => {
-    const status = state.nemotronStatus
-    if (!status) return t("nemotron.runtime.description")
-    if (!status.installed) return t("nemotron.test.missing")
-    if (!status.runtime) {
-      return t("nemotron.test.error", { error: status.error || "transcribe.cpp unavailable" })
+  const liveDescription = () => {
+    const status = state.liveStatus
+    if (!status) return t("live.status.unchecked")
+    if (status.available) {
+      return t("live.status.ready", {
+        binary: status.binaryPath || "—",
+        model: folderName(status.modelPath) || "—",
+        modelPath: status.modelPath || "—",
+      })
     }
-    return t("nemotron.test.ready", { model: status.model, backend: status.backend || "auto" })
+    return status.error || t("live.test.missing")
   }
 
   const progressText = (progress, fallback) => {
@@ -910,10 +836,10 @@ function createSettings(deps) {
     const p = prefs.get()
     const sp = speech.get()
     const ttsValue = tts.get()
-    const mode = engine.get().mode
+    const mode = engineMode()
     const w = whisper.get()
     const wc = whisperCppPrefs.get()
-    const nem = nemotron.get()
+    const lv = live.get()
     const rec = recorder.get()
 
     const sections = []
@@ -1101,93 +1027,31 @@ function createSettings(deps) {
       )
     }
 
-    if (mode === "nemotron") {
+    if (mode === "live") {
       if (platform() !== "win32") {
         dictationRows.push(
           row(
-            "nemotron-streaming",
-            t("nemotron.streaming"),
-            t("nemotron.streaming.description"),
-            switchControl(t("nemotron.streaming"), nem.streaming !== false, (checked) =>
-              patchNemotron({ streaming: checked }),
+            "live-streaming",
+            t("live.streaming"),
+            t("live.streaming.description"),
+            switchControl(t("live.streaming"), lv.streaming !== false, (checked) =>
+              patchLive({ streaming: checked }),
             ),
           ),
         )
       }
       dictationRows.push(
         row(
-          "nemotron-model",
-          t("nemotron.model"),
-          t("nemotron.model.description"),
-          selectControl(t("nemotron.model"), nem.model === "q4_k_m" ? "q4_k_m" : "q8_0", [
-            { value: "q8_0", label: `Q8_0 · 751 MB · ${t("models.recommended")}` },
-            { value: "q4_k_m", label: "Q4_K_M · 496 MB" },
-          ], (value) => patchNemotron({ model: value })),
-        ),
-      )
-
-      for (const model of state.nemotronModels.filter((entry) => entry.installed)) {
-        dictationRows.push(
-          row(
-            `nemotron-model-${model.model}`,
-            model.model,
-            `${model.file} · ${formatBytes(model.size)}`,
-            buttonControl(t("models.delete"), () => deleteNemotronModel(model.model), {
-              variant: "danger",
-            }),
-          ),
-        )
-      }
-
-      dictationRows.push(
-        row(
-          "nemotron-language",
-          t("nemotron.language"),
-          t("nemotron.language.description"),
-          selectControl(t("nemotron.language"), nem.language, languageOptions(), (value) =>
-            patchNemotron({ language: value }),
+          "live-language",
+          t("live.language"),
+          t("live.language.description"),
+          selectControl(t("live.language"), lv.language, languageOptions(), (value) =>
+            patchLive({ language: value }),
           ),
         ),
-        row(
-          "nemotron-languages-hint",
-          t("nemotron.language"),
-          t("nemotron.languages.hint"),
-        ),
-        row(
-          "nemotron-chunk",
-          t("nemotron.chunk"),
-          t("nemotron.chunk.description"),
-          selectControl(t("nemotron.chunk"), String(nem.chunkMs), [
-            { value: "240", label: "240 ms" },
-            { value: "480", label: "480 ms" },
-            { value: "1120", label: "1120 ms" },
-          ], (value) => patchNemotron({ chunkMs: Number(value) || 240 })),
-        ),
-        row("nemotron-ffmpeg", t("whispercpp.ffmpeg"), ffmpegDescription(), ffmpegControl()),
-        row("nemotron-runtime", t("nemotron.runtime"), nemotronDescription()),
-        row(
-          "nemotron-install",
-          t("nemotron.install"),
-          progressText(state.nemotronProgress, t("nemotron.install.description")),
-          ui.row({ gap: 8, align: "center" }, [
-            buttonControl(t("nemotron.install.run"), installNemotron, { busy: state.nemotronBusy }),
-            ...(state.nemotronProgress && state.nemotronProgress.active
-              ? [
-                  buttonControl(t("models.cancel"), cancelNemotronDownload, {
-                    variant: "danger",
-                  }),
-                ]
-              : []),
-          ]),
-        ),
-        row(
-          "nemotron-test",
-          t("nemotron.test"),
-          t("nemotron.test.description"),
-          buttonControl(t("nemotron.test.run"), checkNemotron, {
-            busy: state.nemotronCheckBusy,
-          }),
-        ),
+        row("live-status", t("live.status"), liveDescription(), buttonControl(t("live.test.run"), checkLive, {
+          busy: state.liveCheckBusy,
+        })),
       )
     }
 
@@ -1361,7 +1225,7 @@ function createSettings(deps) {
       tts.version(),
       whisper.version(),
       whisperCppPrefs.version(),
-      nemotron.version(),
+      live.version(),
       pythonEditor.Version(),
       globalTermsEditor.Version(),
       projectTermsEditor.Version(),
@@ -1396,12 +1260,9 @@ function createSettings(deps) {
     { id: "whispercpp-ffmpeg", title: t("whispercpp.ffmpeg"), keywords: "whisper.cpp ffmpeg audio convertir" },
     { id: "whispercpp-install", title: t("whispercpp.install"), keywords: "whisper.cpp download descargar instalar" },
     { id: "whispercpp-test", title: t("whispercpp.test"), keywords: "whisper.cpp check comprobar" },
-    { id: "nemotron-model", title: t("nemotron.model"), keywords: "nemotron model modelo" },
-    { id: "nemotron-language", title: t("nemotron.language"), keywords: "nemotron language idioma" },
-    { id: "nemotron-chunk", title: t("nemotron.chunk"), keywords: "nemotron stream chunk latency" },
-    { id: "nemotron-ffmpeg", title: t("whispercpp.ffmpeg"), keywords: "nemotron ffmpeg audio" },
-    { id: "nemotron-install", title: t("nemotron.install"), keywords: "nemotron download descargar instalar" },
-    { id: "nemotron-test", title: t("nemotron.test"), keywords: "nemotron check comprobar" },
+    { id: "live-streaming", title: t("live.streaming"), keywords: "live transcription streaming stream on off" },
+    { id: "live-language", title: t("live.language"), keywords: "live transcription language idioma" },
+    { id: "live-status", title: t("live.status"), keywords: "live transcription whisper-server model check comprobar" },
     { id: "rate", title: t("speech.rate"), keywords: "read aloud speed velocidad lectura" },
     { id: "skip-code", title: t("speech.skipCode"), keywords: "read aloud code codigo lectura" },
     { id: "preview", title: t("speech.preview"), keywords: "read aloud test voice probar voz" },

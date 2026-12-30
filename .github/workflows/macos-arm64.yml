@@ -23,9 +23,5 @@ jobs:
       - run: npm run build
       - run: npm test
 
-      - name: Check the Metal backend
-        run: |
-          node --input-type=module -e "import('transcribe-cpp').then((m) => { console.log(m.version()); console.log(m.getAvailableBackends()); }).catch((error) => { console.error(error); process.exit(1); })"
-
       - name: Check the published package contents
         run: npm pack --dry-run

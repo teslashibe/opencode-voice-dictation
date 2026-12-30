@@ -206,8 +206,6 @@ function names, flags, paths and product names.
 - Keep the list short: the plugin caps it at 60 terms / 900 characters. It is a
   hint, not a guarantee, so review the transcript before sending.
 
-Nemotron does not use this vocabulary yet; it is tuned for live streaming.
-
 ## Mixed-language dictation
 
 When you mix a local language with English technical terms — for example

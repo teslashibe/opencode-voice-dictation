@@ -25,7 +25,7 @@ function unsentSpeech(preview, final) {
 
 function createStream(deps) {
   const { audio, rpc, composer, stores, t, changed, toast, appLocale, isCurrent, onFailure } = deps
-  const nemotron = stores.nemotron
+  const live = stores.live
   const recorder = stores.recorder
 
   let state = "idle" // idle | starting | listening | stopping
@@ -77,7 +77,7 @@ function createStream(deps) {
 
   const cancel = (action = "restore") => {
     if (state === "idle") return
-    if (streamId) void rpc("nemotronCancel", { id: streamId }, location).catch(() => {})
+    if (streamId) void rpc("liveCancel", { id: streamId }, location).catch(() => {})
     if (isCurrent()) {
       if (action === "submitted") {
         if (lastRendered && composer.Text() === lastRendered) composer.SetText("")
@@ -107,7 +107,7 @@ function createStream(deps) {
 
   /** Uses the configured language, or the app locale when set to `auto` for faster/steadier recognition. */
   const effectiveLanguage = () => {
-    const configured = nemotron.get().language
+    const configured = live.get().language
     if (configured && configured !== "auto") return configured
     const locale = typeof appLocale === "function" ? appLocale() : ""
     return locale || "auto"
@@ -119,7 +119,7 @@ function createStream(deps) {
         await task.wait(0.18)
         if (gen !== generation || state !== "listening" || streamId !== id) break
         try {
-          const update = await rpc("nemotronCapturePoll", { id }, { ...location, timeout: 10 })
+          const update = await rpc("liveCapturePoll", { id }, { ...location, timeout: 10 })
           if (gen !== generation || state !== "listening") break
           if (!isCurrent() || !syncDraft()) {
             cancel("keep")
@@ -159,15 +159,19 @@ function createStream(deps) {
     location = scope
 
     try {
+      const status = await rpc("liveStatus", {}, { ...scope, timeout: 60 })
+      if (gen !== generation) return false
+      if (status && status.available === false) {
+        throw new Error((status.error && String(status.error)) || t("error.live.unavailable"))
+      }
+
       const device = await resolveDeviceName()
       if (gen !== generation) return false
 
       const started = await rpc(
-        "nemotronCaptureStart",
+        "liveCaptureStart",
         {
           language: effectiveLanguage(),
-          model: nemotron.get().model,
-          chunkMs: Number(nemotron.get().chunkMs) || 240,
           device,
           sessionID: session && session.id || undefined,
         },
@@ -175,7 +179,7 @@ function createStream(deps) {
       )
       const id = started && typeof started === "object" ? started.id : started
       if (gen !== generation || !isCurrent()) {
-        if (id) void rpc("nemotronCancel", { id }, scope).catch(() => {})
+        if (id) void rpc("liveCancel", { id }, scope).catch(() => {})
         if (gen === generation) reset()
         return false
       }
@@ -204,7 +208,7 @@ function createStream(deps) {
     const id = streamId
     try {
       const input = submitted ? { id, submitted: { base: baseText, preview: committed } } : { id }
-      const result = await rpc("nemotronStop", input, { ...location, timeout: 40 })
+      const result = await rpc("liveStop", input, { ...location, timeout: 40 })
       if (gen !== generation) return false
       if (!isCurrent()) return false
       const text = String(result && result.text || "").trim()
@@ -218,7 +222,7 @@ function createStream(deps) {
         return false
       }
       if (!text) {
-        toast.Show({ variant: "default", title: t("pill.title"), description: t("nemotron.empty") })
+        toast.Show({ variant: "default", title: t("pill.title"), description: t("live.empty") })
         return false
       }
       // Desktop may apply SetText on the next frame. Send the final result

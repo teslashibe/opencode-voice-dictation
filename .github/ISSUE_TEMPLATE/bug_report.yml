@@ -39,7 +39,6 @@ body:
         - System.Speech
         - whisper.cpp
         - WhisperX
-        - Nemotron Streaming
         - Edge read-aloud
         - System read-aloud
         - Other / not sure

@@ -38,6 +38,10 @@ const state = {
   statusLocale: undefined,
   uiLocaleWrites: [],
   windowsRecordStarts: [],
+  linuxRecordStarts: [],
+  liveStatus: { available: true, server: true, model: true, binaryPath: "", modelPath: "", error: "" },
+  liveStatusCalls: 0,
+  liveCalls: [],
   microphones: ["Micrófono de prueba"],
   insertResult: { ok: true, method: "append", message: "" },
   voices: [
@@ -64,6 +68,10 @@ function reset() {
   state.statusLocale = undefined
   state.uiLocaleWrites = []
   state.windowsRecordStarts = []
+  state.linuxRecordStarts = []
+  state.liveStatus = { available: true, server: true, model: true, binaryPath: "", modelPath: "", error: "" }
+  state.liveStatusCalls = 0
+  state.liveCalls = []
   state.microphones = ["Micrófono de prueba"]
   state.insertResult = { ok: true, method: "append", message: "" }
   state.voices = [
@@ -147,8 +155,15 @@ const mocks = {
     }),
   },
   "./tui/linux/dictation.js": {
-    async startLinuxRecording() {
-      throw new Error("Linux recorder is not used on win32")
+    async startLinuxRecording(options) {
+      if (process.platform !== "darwin") throw new Error("Linux recorder is not used on win32")
+      state.linuxRecordStarts.push(options)
+      return {
+        async stop() {
+          return { audio: "YXVkaW8=", mime: "audio/wav" }
+        },
+        cancel() {},
+      }
     },
   },
   "./tui/windows/dictation.js": {
@@ -188,7 +203,7 @@ function requireMock(name) {
 
 const definition = loadTs(join(root, "src", "tui.ts"), requireMock).default
 
-function makeContext(options = {}) {
+function makeContext(options = {}, stored = {}) {
   const toasts = []
   const layers = []
   let route = { type: "session", sessionID: "ses_test" }
@@ -207,7 +222,7 @@ function makeContext(options = {}) {
         return "YXVkaW8="
       },
       edgeVoices: async () => state.voices,
-      capabilities: async () => ({ platform: "win32", engines: ["windows", "system", "whisper", "whispercpp", "nemotron"] }),
+      capabilities: async () => ({ platform: "win32", engines: ["windows", "system", "whisper", "whispercpp"] }),
       whisperCppStatus: async () => ({
         installed: true,
         ready: false,
@@ -220,9 +235,14 @@ function makeContext(options = {}) {
       whisperCppInstall: async () => ({ ok: true, model: "base-q5_1", error: "" }),
       whisperCppInstallFfmpeg: async () => ({ ok: true, error: "", command: "" }),
       whisperCppTranscribe: async () => ({ text: "hola windows", language: "es" }),
-      nemotronStatus: async () => ({ installed: true, model: "q8_0", size: 751 * 1024 * 1024, runtime: true, backend: "CPU", error: "" }),
-      nemotronInstall: async (input) => ({ ok: true, model: input.model, error: "" }),
-      nemotronTranscribe: async () => ({ text: "hola nemotron", language: "es" }),
+      liveStatus: async () => {
+        state.liveStatusCalls++
+        return state.liveStatus
+      },
+      liveTranscribe: async (input) => {
+        state.liveCalls.push(input)
+        return { text: "hola en vivo", language: "es" }
+      },
       uiSettings: async () => ({ locale: "auto" }),
       setUiLocale: async (input) => {
         state.uiLocaleWrites.push(input.locale)
@@ -248,7 +268,7 @@ function makeContext(options = {}) {
     client,
     storage: {
       store: (_key, { initial }) => {
-        state.storageSettings = { ...initial }
+        state.storageSettings = { ...initial, ...stored }
         return [state.storageSettings, async (mutation) => mutation(state.storageSettings)]
       },
     },
@@ -278,6 +298,15 @@ function command(layers, suffix) {
 }
 
 const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function onPlatform(platform, fn) {
+  Object.defineProperty(process, "platform", { value: platform, configurable: true })
+  try {
+    await fn()
+  } finally {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true })
+  }
+}
 
 let failures = 0
 
@@ -347,6 +376,88 @@ async function run() {
       throw new Error(`toasts ${JSON.stringify(h.toasts)}`)
     }
     cleanup()
+  })
+
+  await test("a removed engine setting falls back to Win+H on Windows", async () => {
+    const h = makeContext({ dictation: "nemotron" })
+    const cleanup = definition.setup(h.context)
+
+    if (state.storageSettings.dictation !== "winh") throw new Error(`dictation ${state.storageSettings.dictation}`)
+
+    await command(h.layers, "dictate").run()
+    if (state.dictateCalls !== 1) throw new Error(`calls ${state.dictateCalls}`)
+    if (state.windowsRecordStarts.length !== 0) throw new Error("recorded without an engine")
+    cleanup()
+  })
+
+  await test("macOS defaults to the live engine and offers no other", async () => {
+    await onPlatform("darwin", async () => {
+      const h = makeContext()
+      const cleanup = definition.setup(h.context)
+      if (state.storageSettings.dictation !== "live") throw new Error(`dictation ${state.storageSettings.dictation}`)
+
+      state.selectQueue = ["dictation", "done"]
+      await command(h.layers, "settings").run()
+
+      const dialog = state.selectCalls.find((call) => call.title === "Motor de dictado")
+      if (!dialog) throw new Error("engine dialog missing")
+      const values = dialog.options.map((option) => option.value)
+      if (values.join(",") !== "live") throw new Error(`options ${values.join(",")}`)
+      cleanup()
+    })
+  })
+
+  await test("macOS rewrites a stored legacy engine setting to live", async () => {
+    await onPlatform("darwin", async () => {
+      const h = makeContext({}, { dictation: "nemotron" })
+      const cleanup = definition.setup(h.context)
+      if (state.storageSettings.dictation !== "live") throw new Error(`dictation ${state.storageSettings.dictation}`)
+      cleanup()
+    })
+  })
+
+  await test("macOS live dictation checks the status and then transcribes", async () => {
+    await onPlatform("darwin", async () => {
+      const h = makeContext({ language: "es" })
+      const cleanup = definition.setup(h.context)
+      const dictate = command(h.layers, "dictate")
+
+      await dictate.run()
+      if (state.liveStatusCalls !== 1) throw new Error(`status calls ${state.liveStatusCalls}`)
+      if (state.linuxRecordStarts.length !== 1) throw new Error("recording did not start")
+
+      await dictate.run()
+      await tick(20)
+
+      if (state.liveCalls.length !== 1) throw new Error(`live calls ${state.liveCalls.length}`)
+      const call = state.liveCalls[0]
+      if (call.audio !== "YXVkaW8=") throw new Error("audio not forwarded")
+      if (call.mime !== "audio/wav") throw new Error(`mime ${call.mime}`)
+      if (call.language !== "es") throw new Error(`language ${call.language}`)
+      if (!h.toasts.some((toast) => toast.message.includes("Dictado insertado"))) {
+        throw new Error(`toasts ${JSON.stringify(h.toasts)}`)
+      }
+      cleanup()
+    })
+  })
+
+  await test("macOS live dictation aborts when the engine is unavailable", async () => {
+    await onPlatform("darwin", async () => {
+      const h = makeContext()
+      state.liveStatus = { ...state.liveStatus, available: false, error: "falta el modelo" }
+      const cleanup = definition.setup(h.context)
+
+      await command(h.layers, "dictate").run()
+
+      if (state.liveStatusCalls !== 1) throw new Error(`status calls ${state.liveStatusCalls}`)
+      if (state.linuxRecordStarts.length !== 0) throw new Error("recording started without the engine")
+      if (state.liveCalls.length !== 0) throw new Error(`live calls ${state.liveCalls.length}`)
+      const failed = h.toasts.find((toast) => toast.variant === "error")
+      if (!failed || !failed.message.includes("falta el modelo")) {
+        throw new Error(`toasts ${JSON.stringify(h.toasts)}`)
+      }
+      cleanup()
+    })
   })
 
   await test("Windows settings switch dictation engine and microphone", async () => {

@@ -1,6 +1,6 @@
 {
   "name": "opencode-voice-dictation",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "Live voice dictation and read-aloud for OpenCode Desktop and TUI",
   "license": "MIT",
   "author": "Fran Carlos <francarlos803@gmail.com>",
@@ -43,8 +43,7 @@
   ],
   "dependencies": {
     "@opencode/plugin": "^2.6.1",
-    "msedge-tts": "^2.1.1",
-    "transcribe-cpp": "^0.5.2"
+    "msedge-tts": "^2.1.1"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.8.1",
@@ -55,7 +54,7 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node test/speech-text.cjs && node test/windows-dictation.cjs && node test/languages.cjs && node test/gui.cjs && node test/system-locale.cjs && node test/terms.cjs && node test/nemotron.cjs && node test/tui.cjs && node test/tui-linux.cjs",
+    "test": "node test/speech-text.cjs && node test/windows-dictation.cjs && node test/languages.cjs && node test/gui.cjs && node test/system-locale.cjs && node test/terms.cjs && node test/live.cjs && node test/tui.cjs && node test/tui-linux.cjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p gui/tsconfig.json",
     "prepublishOnly": "npm run typecheck && npm test"
   },

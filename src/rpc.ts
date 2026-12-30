@@ -217,59 +217,31 @@ export const VoiceRpc = {
         additionalProperties: false,
       },
     },
-    nemotronStatus: {
-      input: {
-        type: "object",
-        properties: {
-          model: { type: "string" },
-        },
-        required: ["model"],
-        additionalProperties: false,
-      },
+    liveStatus: {
+      input: { type: "object", additionalProperties: false },
       output: {
         type: "object",
         properties: {
-          installed: { type: "boolean" },
-          model: { type: "string" },
-          size: { type: "number" },
-          runtime: { type: "boolean" },
-          backend: { type: "string" },
+          available: { type: "boolean" },
+          server: { type: "boolean" },
+          model: { type: "boolean" },
+          binaryPath: { type: "string" },
+          modelPath: { type: "string" },
           error: { type: "string" },
         },
-        required: ["installed", "model", "size", "runtime", "backend", "error"],
+        required: ["available", "server", "model", "binaryPath", "modelPath", "error"],
         additionalProperties: false,
       },
     },
-    nemotronInstall: {
-      input: {
-        type: "object",
-        properties: {
-          model: { type: "string" },
-        },
-        required: ["model"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          ok: { type: "boolean" },
-          model: { type: "string" },
-          error: { type: "string" },
-        },
-        required: ["ok", "model", "error"],
-        additionalProperties: false,
-      },
-    },
-    nemotronTranscribe: {
+    liveTranscribe: {
       input: {
         type: "object",
         properties: {
           audio: { type: "string" },
           mime: { type: "string" },
           language: { type: "string" },
-          model: { type: "string" },
         },
-        required: ["audio", "mime", "language", "model"],
+        required: ["audio", "mime", "language"],
         additionalProperties: false,
       },
       output: {
@@ -282,47 +254,7 @@ export const VoiceRpc = {
         additionalProperties: false,
       },
     },
-    nemotronStart: {
-      input: {
-        type: "object",
-        properties: {
-          language: { type: "string" },
-          model: { type: "string" },
-        },
-        required: ["language", "model"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          id: { type: "string" },
-        },
-        required: ["id"],
-        additionalProperties: false,
-      },
-    },
-    nemotronFeed: {
-      input: {
-        type: "object",
-        properties: {
-          id: { type: "string" },
-          pcm: { type: "string" },
-        },
-        required: ["id", "pcm"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          committed: { type: "string" },
-          tentative: { type: "string" },
-          isFinal: { type: "boolean" },
-        },
-        required: ["committed", "tentative", "isFinal"],
-        additionalProperties: false,
-      },
-    },
-    nemotronStop: {
+    liveStop: {
       input: {
         type: "object",
         properties: {
@@ -347,7 +279,7 @@ export const VoiceRpc = {
         additionalProperties: false,
       },
     },
-    nemotronCancel: {
+    liveCancel: {
       input: {
         type: "object",
         properties: {
@@ -365,17 +297,15 @@ export const VoiceRpc = {
         additionalProperties: false,
       },
     },
-    nemotronCaptureStart: {
+    liveCaptureStart: {
       input: {
         type: "object",
         properties: {
           language: { type: "string" },
-          model: { type: "string" },
-          chunkMs: { type: "number" },
           device: { type: "string" },
           sessionID: { type: "string" },
         },
-        required: ["language", "model"],
+        required: ["language"],
         additionalProperties: false,
       },
       output: {
@@ -387,7 +317,7 @@ export const VoiceRpc = {
         additionalProperties: false,
       },
     },
-    nemotronCapturePoll: {
+    liveCapturePoll: {
       input: {
         type: "object",
         properties: {
@@ -431,30 +361,6 @@ export const VoiceRpc = {
         additionalProperties: false,
       },
     },
-    nemotronInstallProgress: {
-      input: { type: "object", additionalProperties: false },
-      output: {
-        type: "object",
-        properties: {
-          active: { type: "boolean" },
-          received: { type: "number" },
-          total: { type: "number" },
-          file: { type: "string" },
-          error: { type: "string" },
-        },
-        required: ["active", "received", "total", "file", "error"],
-        additionalProperties: false,
-      },
-    },
-    nemotronCancelInstall: {
-      input: { type: "object", additionalProperties: false },
-      output: {
-        type: "object",
-        properties: { ok: { type: "boolean" } },
-        required: ["ok"],
-        additionalProperties: false,
-      },
-    },
     whisperCppModels: {
       input: { type: "object", additionalProperties: false },
       output: {
@@ -473,37 +379,6 @@ export const VoiceRpc = {
       },
     },
     whisperCppDelete: {
-      input: {
-        type: "object",
-        properties: { model: { type: "string" } },
-        required: ["model"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: { ok: { type: "boolean" }, error: { type: "string" } },
-        required: ["ok", "error"],
-        additionalProperties: false,
-      },
-    },
-    nemotronModels: {
-      input: { type: "object", additionalProperties: false },
-      output: {
-        type: "array",
-        items: {
-          type: "object",
-          properties: {
-            model: { type: "string" },
-            file: { type: "string" },
-            installed: { type: "boolean" },
-            size: { type: "number" },
-          },
-          required: ["model", "file", "installed", "size"],
-          additionalProperties: false,
-        },
-      },
-    },
-    nemotronDelete: {
       input: {
         type: "object",
         properties: { model: { type: "string" } },

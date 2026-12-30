@@ -38,10 +38,6 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-      - name: Check the Nemotron native runtime
-        run: |
-          node --input-type=module -e "import('transcribe-cpp').then((m) => { console.log(m.version()); console.log(m.getAvailableBackends()); }).catch((error) => { console.error(error); process.exit(1); })"
-
       - name: Check the published package contents
         run: npm pack --dry-run
 
@@ -58,10 +54,6 @@ jobs:
 
       - run: npm ci
       - run: npm run typecheck
-
-      - name: Check the Nemotron native runtime
-        run: |
-          node --input-type=module -e "import('transcribe-cpp').then((m) => { console.log(m.version()); console.log(m.getAvailableBackends()); }).catch((error) => { console.error(error); process.exit(1); })"
 
       - name: Check the published package contents
         run: npm pack --dry-run
